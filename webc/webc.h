@@ -37,6 +37,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -430,6 +431,13 @@ typedef struct {
    void *arg;
 } thread_start;
 
+// One thread per request or connection: a modest stack rather than the
+// platform's default (8 MiB on Linux and macOS, 1 MiB on Windows). The
+// deepest users are getaddrinfo and the TLS handshake.
+#ifndef NET_THREAD_STACK
+#define NET_THREAD_STACK (256 * 1024)
+#endif
+
 #ifdef _WIN32
 
 void net_mutex_init(net_mutex *m) {
@@ -482,7 +490,8 @@ bool net_thread_start(void (*fn)(void *), void *arg) {
       return false;
    s->fn = fn;
    s->arg = arg;
-   HANDLE t = CreateThread(NULL, 0, thread_main, s, 0, NULL);
+   HANDLE t = CreateThread(NULL, NET_THREAD_STACK, thread_main, s,
+                           STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
    if (!t) {
       free(s);
       return false;
@@ -570,6 +579,12 @@ bool net_thread_start(void (*fn)(void *), void *arg) {
    pthread_attr_t attr;
    pthread_attr_init(&attr);
    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+   size_t stack = NET_THREAD_STACK;
+#ifdef PTHREAD_STACK_MIN
+   if (stack < (size_t)PTHREAD_STACK_MIN)
+      stack = (size_t)PTHREAD_STACK_MIN;
+#endif
+   pthread_attr_setstacksize(&attr, stack); // keeps the default if refused
    pthread_t t;
    int r = pthread_create(&t, &attr, thread_main, s);
    pthread_attr_destroy(&attr);

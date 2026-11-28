@@ -295,8 +295,9 @@ A `.tls` sub-struct shared by `http_desc` and `websocket_desc`:
 
 - [ ] Allocator macros for the single header (`NET_MALLOC` / `NET_REALLOC`
       / `NET_FREE`).
-- [ ] Set a modest network-thread stack size instead of the platform
-      default (one thread per request).
+- [x] Set a modest network-thread stack size instead of the platform
+      default (one thread per request). 256 KiB (`NET_THREAD_STACK`);
+      the tests, TLS included, pass under ASan and TSan with it.
 - [ ] Optional logging hook for connection and TLS diagnostics.
 - [ ] Merge `HTTP_H.md` / `WS_H.md` into this directory's README once the
       interface settles.
