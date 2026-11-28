@@ -55,6 +55,7 @@ one C file the implementation:
 | macOS / iOS     | Network.framework            | Network.framework (system trust)             |
 | Linux, BSDs     | POSIX sockets + `poll`       | system `libssl` loaded at runtime (`dlopen`) |
 | Windows 8+      | Winsock + `select`           | SChannel (Windows certificate store)         |
+| Browser (planned) | Emscripten: the browser's `WebSocket` and `fetch` | the browser's |
 
 On Unix the build needs no TLS headers or library: OpenSSL 1.1, OpenSSL 3 or
 LibreSSL is found at runtime (`libssl.so.3`, `libssl.so.1.1`, ...). Set

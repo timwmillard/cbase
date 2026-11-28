@@ -13,8 +13,10 @@ That one sentence sets the scope:
 
 - **Client only.** It makes requests; it never listens.
 - **Cross-platform on the OS's stack.** Network.framework on Apple, POSIX +
-  runtime-loaded libssl elsewhere on Unix, Winsock + SChannel on Windows.
-  System certificate stores, no vendored TLS, no zlib, no GPL.
+  runtime-loaded libssl elsewhere on Unix, Winsock + SChannel on Windows,
+  and (planned, section 7) the browser's own `WebSocket` and `fetch` under
+  Emscripten, so one app builds for desktop and web. System certificate
+  stores, no vendored TLS, no zlib, no GPL.
 - **Fits any render loop by staying out of it.** Each request or connection
   runs on its own network thread and reports through callbacks. The library
   never owns the application's loop, never runs on the caller's thread and
@@ -36,6 +38,10 @@ any time, including from inside a callback; it never blocks on I/O (the
 thread is detached and is cancelled), only on a callback that is running at
 that moment. So a callback that copies its data and hands it off keeps the UI
 thread from ever stalling, even on a hung DNS lookup.
+
+In the browser build (section 7) callbacks run on the browser's main thread
+between frames instead; code that always hands off (below) is correct on
+both.
 
 Getting events onto the UI thread and waking a sleeping loop is **not** the
 net library's job. It is a toolkit problem, and the same one every worker
@@ -109,7 +115,9 @@ Instead:
       (`http_proto.c:51`).
 - [ ] Port wobble to the current API (`ws_connect(desc)` →
       `websocket_start(desc, req)`) once the interface below settles, and keep it
-      building against `webc.h`.
+      building against `webc.h`. With the browser backend (section 7) its
+      `transport.h` shrinks to a ~30-line wrapper over `websocket_*` with no
+      `#ifdef`s, and `transport_native.c` / `transport_web.c` go away.
 
 ## Single-file companions
 
@@ -260,6 +268,117 @@ A `.tls` sub-struct shared by `http_desc` and `websocket_desc`:
 - [ ] Merge `HTTP_H.md` / `WS_H.md` into this directory's README once the
       interface settles.
 
+## 7. Browser (Emscripten)
+
+The point of webc is replacing JavaScript apps, and the toolkits it serves
+(Raven, sokol) already build for the web; wobble ships a web build today. So
+the same `http_*` / `websocket_*` code should build for the browser, on the
+browser's own `WebSocket` and `fetch`, instead of each app writing its own
+transport layer.
+
+### Decision: a backend in webc, not a `webc_transport.h`
+
+wobble's `transport.h` (`transport_native.c` on webc, `transport_web.c` on
+`emscripten/websocket.h`) proves the idea but is wobble's protocol, not a
+general interface: `transport_connect` appends the Phoenix socket path, drops
+binary messages, folds error into close and has no headers, subprotocols or
+close codes. Lifting it into webc would be a second WebSocket API beside
+`websocket_*` that every feature has to be added to twice.
+
+Instead `websocket_*` and `http_*` get a browser implementation selected by
+`__EMSCRIPTEN__`, and app-level wrappers like wobble's stay in the app.
+
+### How net.h maps onto the browser
+
+WebSocket vs the browser's `WebSocket`:
+
+| Browser | net.h | |
+| ------- | ----- | - |
+| `new WebSocket(url, protocols)` | `websocket_start(desc, &{url, protocols})` | ✓ |
+| `onopen` | `on_open` | ✓ |
+| `onmessage` (string / ArrayBuffer) | `on_message(data, len, binary)` | ✓ |
+| `onerror` (no detail), then `onclose` | `on_error(message)`, then `on_close` | ✓ same order; folding them (section 1) loses nothing, the browser's onerror says nothing |
+| `onclose(code, reason, wasClean)` | `on_close(code, reason)` | ~ no `wasClean`; 1006 carries it |
+| `send()` / `close(code, reason)` | `websocket_send_*` / `websocket_close` | ✓ both refuse before open |
+| `protocol` (negotiated) | missing | section 1 |
+| `bufferedAmount` | missing | section 4 |
+| `readyState` | missing | small; add `websocket_state()` if wanted |
+| — | `headers`, `ping_interval_ms`, `max_message_size` | native only: browsers allow no handshake headers |
+
+HTTP vs `fetch`:
+
+| fetch | net.h | |
+| ----- | ----- | - |
+| `fetch(url, {method, headers, body})` | `http_start(desc, &{url, method, headers, body})` | ✓ |
+| rejects only on network error; 404 resolves | `on_done(error)`; non-2xx is not an error | ✓ |
+| `AbortController` | `http_free` | ✓ |
+| `response.body` stream | `on_data` | ✓ (see the streaming caveat below) |
+| `response.text()` / `.json()` | missing | section 1, buffered responses |
+| follows redirects by default | doesn't | section 2; today the same code works on the web and fails natively on a 301 |
+| `status`, `headers.get()` | `status`, `http_header()` | ✓ (`statusText`, final `url` missing) |
+| no timeout by default | connect / idle timeouts | native extra |
+| forbidden headers (`Host`, `Cookie`, `User-Agent`, ...), CORS | anything goes, no CORS | native only |
+
+SSE vs `EventSource`: deliberately different. `EventSource` is GET-only,
+can't set headers and reconnects on its own; webc's `event_source_parser` is
+fed from an `http` request, which is what LLM APIs need (POST, a body, an
+`Authorization` header). The docs should say it is a parser, not
+EventSource. On the web it works unchanged on top of the browser `http`
+backend, provided streaming works (below).
+
+### The portable subset (README, once the backend exists)
+
+- **Always hand callbacks to the UI thread** (`Rtask_post` or the mailbox).
+  On the web they already run on the main thread, so touching the UI
+  directly would work there and race natively. `webc_mailbox.h`'s pthread
+  mutex works in a single-threaded Emscripten build.
+- **No custom WebSocket handshake headers**: authenticate with a query
+  parameter or a subprotocol, as browser apps do.
+- **No forbidden request headers** (`Host`, `Cookie`, `User-Agent`,
+  `Content-Length`, `Connection`, ...); the browser drops or rejects them.
+- **CORS**: the web build needs the server to allow its origin; the native
+  app doesn't. A deployment matter, not an API one.
+- Timeouts, ping interval, `max_message_size` and TLS options are ignored
+  on the web (the browser owns them).
+
+### Tasks
+
+- [ ] **`net/websocket_emscripten.c`** on `emscripten/websocket.h`, picked
+      by the manifest under `__EMSCRIPTEN__` instead of `websocket.c` and the
+      native core (`net_conn*`, `net_sys`, `websocket_proto`). Start from
+      wobble's `transport_web.c`:
+      - `createOnMainThread = true`; callbacks run on the main thread.
+      - Text frames arrive NUL-terminated (`numBytes` counts the NUL).
+      - `emscripten_websocket_send_utf8_text` wants a C string: copy and
+        terminate; binary via `emscripten_websocket_send_binary`.
+      - The browser hides failure causes: map close 1006 with no reason to
+        "couldn't reach the server"; onerror only flags it.
+      - `websocket_free`: close, then `emscripten_websocket_delete`, which
+        drops the handlers so no callback runs afterwards (the same
+        guarantee as native).
+      - Subprotocols via `attrs.protocols` (comma-separated); `headers` are
+        ignored (documented), not an error.
+- [ ] **`net/http_emscripten.c`**, harder because of streaming:
+      - `emscripten_fetch` gives the whole body well (buffered mode maps to
+        `response.arrayBuffer()`), status, and headers via
+        `emscripten_fetch_get_response_headers` (CORS limits which are
+        visible).
+      - Streaming is the risk: `EMSCRIPTEN_FETCH_STREAM_DATA` has
+        historically been limited (XHR-based, not every browser). The robust
+        route is a small `EM_JS` shim on JS `fetch` + a `ReadableStream`
+        reader calling back into C for `on_response` / `on_data` /
+        `on_done`, with an `AbortController` for `http_free`. **Prototype
+        this first**; SSE and LLM token streams depend on it.
+      - Redirects: the browser follows them; native must too (section 2) for
+        the same behaviour.
+      - Forbidden headers silently dropped by the browser; document.
+- [ ] Build the browser variant in `make test` when `emcc` is available: at
+      least compile `webc.h` for wasm, and a websocket echo test under node
+      or a headless browser later.
+- [ ] Port wobble's web build to the backend (drop `transport_web.c`).
+- [ ] If more than one Phoenix app appears, a `phx_socket_url(server, buf,
+      cap)` helper in `webc_phx.h` (the path wobble's transport appends).
+
 ## Not planned
 
 Each of these either belongs to the application or toolkit, or turns webc
@@ -268,6 +387,11 @@ into curl or libuv:
 - **Poll mode / built-in event queues** in http or websocket: see the decision
   above; use `Rtask_post` or the mailbox.
 - **An event loop or reactor**, or running I/O on the caller's thread.
+- **A `webc_transport.h`** (wobble's `transport.h` generalised): a second
+  WebSocket API; the browser backend for `websocket_*` covers it (section
+  7).
+- **Browser `EventSource`** behind `event_source_*`: the parser over `http`
+  is more capable (POST, headers) and works on the web too.
 - **Blocking `http_fetch`**: wrong on a UI thread, and buffered responses
   cover the "whole body" case. Revisit only for a CLI user.
 - **Auto-reconnect** in websocket or an EventSource-style `event_source_start`: ~20 lines of
@@ -284,11 +408,18 @@ into curl or libuv:
 
 ## Suggested order
 
+Browser parity first: the items that make native behave like `fetch` /
+`WebSocket` by default, so code written once works on both.
+
 1. CUI `cui_app_wake`
 2. Error codes and the single terminal callback (http + websocket)
 3. Buffered responses
-4. Setup: single header, static internals, port wobble
-5. Redirects, total timeout, smaller fixes
-6. Per-host limit, then keep-alive
-7. WS backpressure, SSE id/retry, TLS options
-8. The rest as needed
+4. Redirects
+5. Negotiated subprotocol on open, `websocket_buffered_amount`
+6. Browser WebSocket backend; port wobble (native and web) to `websocket_*`
+7. Prototype browser HTTP streaming (`EM_JS` fetch shim), then the browser
+   HTTP backend
+8. Total timeout, smaller fixes
+9. Per-host limit, then keep-alive
+10. SSE id/retry, TLS options
+11. The rest as needed
