@@ -12,6 +12,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "net.h"
 #include "net_url.h"
 
 #define HTTP_HEAD_MAX 65536

@@ -66,6 +66,8 @@
 #define NET_H
 
 
+#define WEBC_VERSION "0.1.0" // also the default User-Agent: webc/0.1.0
+
 /* Errors ---------------------------------------------------------------- */
 
 // Why a request or connection failed, passed to the terminal callback (NULL
@@ -4664,7 +4666,7 @@ int http_build_request(char *out, size_t cap, const char *method,
          APPEND("%s\r\n", headers[i]);
    }
    if (!header_given(headers, "user-agent"))
-      APPEND("User-Agent: net/1\r\n");
+      APPEND("User-Agent: webc/" WEBC_VERSION "\r\n");
    if (has_body)
       APPEND("Content-Length: %zu\r\n", body_len);
    APPEND("\r\n"); // HTTP/1.1: the connection stays open (keep-alive)

@@ -23,6 +23,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#define WEBC_VERSION "0.1.0" // also the default User-Agent: webc/0.1.0
+
 /* Errors ---------------------------------------------------------------- */
 
 // Why a request or connection failed, passed to the terminal callback (NULL

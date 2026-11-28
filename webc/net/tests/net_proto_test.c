@@ -391,13 +391,13 @@ static void test_http_request(void) {
    CHECK(strstr(req, "POST /v1/chat?x=1 HTTP/1.1\r\n") == req);
    CHECK(strstr(req, "\r\nHost: api.example.com\r\n") != NULL);
    CHECK(strstr(req, "\r\nAuthorization: Bearer k\r\n") != NULL);
-   CHECK(strstr(req, "\r\nUser-Agent: net/1\r\n") != NULL);
+   CHECK(strstr(req, "\r\nUser-Agent: webc/" WEBC_VERSION "\r\n") != NULL);
    CHECK(strstr(req, "\r\nContent-Length: 42\r\n") != NULL);
    CHECK(n > 4 && strcmp(req + n - 4, "\r\n\r\n") == 0);
 
    const char *ua[] = {"user-agent: mine", NULL};
    n = http_build_request(req, sizeof(req), "GET", &u, ua, false, 0);
-   CHECK(n > 0 && strstr(req, "net/1") == NULL);
+   CHECK(n > 0 && strstr(req, "webc/") == NULL);
    CHECK(strstr(req, "Content-Length") == NULL);
 
    // The caller's Host replaces ours; its framing headers are dropped.

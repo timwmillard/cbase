@@ -111,8 +111,8 @@ Instead:
       `ws_check.c` (live-network checks); fold `HTTP_H.md` / `WS_H.md` into
       `README.md` (see section 6).
 - [ ] Hook `make -C webc check-h test` into the repo's top-level build/CI.
-- [ ] `WEBC_VERSION`; default User-Agent `webc/<version>` instead of `net/1`
-      (`http_proto.c:51`).
+- [x] `WEBC_VERSION`; default User-Agent `webc/<version>` instead of `net/1`
+      (`http_proto.c:51`). (`0.1.0`, in `net.h`.)
 - [ ] Port wobble to the current API (`ws_connect(desc)` →
       `websocket_start(desc, req)`) once the interface below settles, and keep it
       building against `webc.h`. With the browser backend (section 7) its
