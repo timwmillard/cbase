@@ -110,7 +110,9 @@ Instead:
 - [ ] Import the rest from `~/dev/x/chat` if still useful: `http_check.c`,
       `ws_check.c` (live-network checks); fold `HTTP_H.md` / `WS_H.md` into
       `README.md` (see section 6).
-- [ ] Hook `make -C webc check-h test` into the repo's top-level build/CI.
+- [x] Hook `make -C webc check-h test` into the repo's top-level build/CI.
+      (`make test` at the top runs `lib` and webc's tests; there is no CI
+      config in the repo yet.)
 - [x] `WEBC_VERSION`; default User-Agent `webc/<version>` instead of `net/1`
       (`http_proto.c:51`). (`0.1.0`, in `net.h`.)
 - [ ] Port wobble to the current API (`ws_connect(desc)` →

@@ -13,6 +13,14 @@ all:
 	$(MAKE) -C base_raven
 	$(MAKE) -C base_raven_sqlite
 
+# The libraries' tests: lib/, and webc (fails if webc.h is stale, then runs
+# its native, TLS and browser tests as available; see webc/README.md).
+test:
+	$(MAKE) -C lib test
+	$(MAKE) -C webc check-h test
+
+.PHONY: all test clean
+
 clean:
 	$(MAKE) -C lib clean
 	$(MAKE) -C webc clean
