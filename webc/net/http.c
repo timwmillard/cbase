@@ -5,8 +5,7 @@
  * it); lock guards conn and the flags. Order: cb_lock, lock.
  */
 
-// No browser backend for http yet (ROADMAP section 7): http_start is not
-// defined in an Emscripten build.
+// The browser build uses its own backend (http_emscripten.c).
 #ifndef __EMSCRIPTEN__
 
 #include "net.h"

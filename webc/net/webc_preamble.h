@@ -8,8 +8,8 @@
  *    #include "webc.h"
  *
  * Link with -framework Network -framework Security on Apple, ws2_32 secur32
- * bcrypt on Windows, -lwebsocket.js with Emscripten (WebSocket only, on the
- * browser's), and -ldl -lpthread elsewhere. Define NET_BACKEND_UNIX
+ * bcrypt on Windows, -lwebsocket.js with Emscripten (the browser's WebSocket and
+ * fetch), and -ldl -lpthread elsewhere. Define NET_BACKEND_UNIX
  * with WEBC_IMPLEMENTATION to use the POSIX backend on Apple systems too.
  */
 

@@ -6,8 +6,8 @@
 #   make asan     the same with AddressSanitizer + UBSan
 #
 # With emcc and node on the PATH, make test also builds ../../webc.h for wasm
-# and runs web/websocket_web_test (the browser WebSocket backend) under node
-# against web/echo_server.mjs.
+# and runs web/*_web_test.c (the browser backends) under node against
+# web/server.mjs.
 #
 # On macOS each network test is built twice: against Network.framework and,
 # with NET_BACKEND_UNIX, against the POSIX backend.

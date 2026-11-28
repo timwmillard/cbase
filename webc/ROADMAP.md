@@ -374,7 +374,7 @@ backend, provided streaming works (below).
         guarantee as native).
       - Subprotocols via `attrs.protocols` (comma-separated); `headers` are
         ignored (documented), not an error.
-- [ ] **`net/http_emscripten.c`**, harder because of streaming:
+- [x] **`net/http_emscripten.c`**, harder because of streaming:
       - `emscripten_fetch` gives the whole body well (buffered mode maps to
         `response.arrayBuffer()`), status, and headers via
         `emscripten_fetch_get_response_headers` (CORS limits which are
@@ -385,6 +385,11 @@ backend, provided streaming works (below).
         reader calling back into C for `on_response` / `on_data` /
         `on_done`, with an `AbortController` for `http_free`. **Prototype
         this first**; SSE and LLM token streams depend on it.
+        Done that way: `EM_JS` works under `-std=c11 -Wpedantic` (unlike
+        `EM_ASM`), so the shim lives in `webc.h` and needs no extra link
+        flags; it calls back into `EMSCRIPTEN_KEEPALIVE`
+        `http_emscripten_*` functions. Tested under node's fetch, which is
+        the same WHATWG API; a real-browser run is still to do.
       - Redirects: the browser follows them, as native does (section 2);
         `max_redirects = -1` maps to `redirect: "manual"`.
       - Forbidden headers silently dropped by the browser; document.
@@ -436,8 +441,8 @@ Browser parity first: the items that make native behave like `fetch` /
 5. ~~Negotiated subprotocol on open, `websocket_buffered_amount`~~ done
 6. ~~Browser WebSocket backend~~ done; port wobble (native and web) to
    `websocket_*` (wobble's repo, not done here)
-7. Prototype browser HTTP streaming (`EM_JS` fetch shim), then the browser
-   HTTP backend
+7. ~~Prototype browser HTTP streaming (`EM_JS` fetch shim), then the browser
+   HTTP backend~~ done
 8. Total timeout, smaller fixes
 9. Per-host limit, then keep-alive
 10. SSE id/retry, TLS options

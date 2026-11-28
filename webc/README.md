@@ -55,7 +55,7 @@ one C file the implementation:
 | macOS / iOS     | Network.framework            | Network.framework (system trust)             |
 | Linux, BSDs     | POSIX sockets + `poll`       | system `libssl` loaded at runtime (`dlopen`) |
 | Windows 8+      | Winsock + `select`           | SChannel (Windows certificate store)         |
-| Browser (Emscripten) | the browser's `WebSocket` (`fetch` for http: planned) | the browser's |
+| Browser (Emscripten) | the browser's `WebSocket` and `fetch` | the browser's |
 
 On Unix the build needs no TLS headers or library: OpenSSL 1.1, OpenSSL 3 or
 LibreSSL is found at runtime (`libssl.so.3`, `libssl.so.1.1`, ...). Set
@@ -71,13 +71,23 @@ Link `webc.h` with:
 - Emscripten: `-lwebsocket.js`
 
 In the browser build `websocket_*` runs on the browser's `WebSocket`
-(`net/websocket_emscripten.c`): callbacks run on the main thread between
-frames, so hand them off as on native (see below) and the same code works on
-both. The browser owns the handshake, so `headers`, `connect_timeout_ms`,
-`ping_interval_ms` and `max_message_size` are ignored, `on_open`'s `res` has
-no headers, close codes other than 1000 and 3000–4999 are sent as 1000, and
-text messages stop at an embedded NUL. Authenticate with a query parameter
-or a subprotocol. `http_*` has no browser backend yet.
+(`net/websocket_emscripten.c`) and `http_*` on `fetch`
+(`net/http_emscripten.c`, an `EM_JS` shim; the body streams through a
+`ReadableStream` reader, so `on_data` and SSE work as natively). Callbacks
+run on the main thread between frames, so hand them off as on native (see
+below) and the same code works on both. The browser owns the connection:
+
+- timeouts, `ping_interval_ms`, `max_message_size` and WebSocket `headers`
+  are ignored; authenticate with a query parameter or a subprotocol;
+- forbidden request headers (`Host`, `Cookie`, `User-Agent`, ...) are
+  dropped, and CORS decides what is reachable and which response headers
+  are visible;
+- redirects are followed by the browser (`max_redirects = -1` gives
+  `redirect: "manual"`, an opaque status 0);
+- a network failure is `NET_ERR_CONNECT` with no more detail;
+- `on_open`'s `res` has no headers, WebSocket close codes other than 1000
+  and 3000–4999 are sent as 1000, and text messages stop at an embedded
+  NUL.
 
 `webc_mailbox.h` needs `-lpthread` outside Apple and Windows; `webc_json.h`
 needs `-lm` where libm is separate.
@@ -317,6 +327,7 @@ net/                the sources of webc.h:
   http_proto.h/.c     request building, response head, body decoding (no I/O)
   websocket.c                WebSocket client
   websocket_emscripten.c     the same API on the browser's WebSocket
+  http_emscripten.c          http_* on the browser's fetch (EM_JS shim)
   websocket_proto.h/.c       RFC 6455 handshake, framing, SHA-1, base64 (no I/O)
   event_source.c               Server-Sent Events parser (no I/O)
   webc.manifest       singleh manifest: these files -> ../webc.h
@@ -342,8 +353,8 @@ feature macros ahead of the hoisted system headers.
 also with `NET_BACKEND_UNIX`), the single-file header tests in `tests/`, then
 `net/tests/` — the protocol tests and http/websocket against in-process servers on
 127.0.0.1 (about 15 s, no outside network). With `emcc` and `node` on the
-PATH it also builds `webc.h` for wasm and runs the browser WebSocket backend
-under node (`net/tests/web/`). `make tsan` and `make asan` run the native
+PATH it also builds `webc.h` for wasm and runs the browser backends under
+node against a node server (`net/tests/web/`). `make tsan` and `make asan` run the native
 tests under the sanitizers.
 
 ## Status

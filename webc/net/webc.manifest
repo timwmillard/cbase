@@ -23,4 +23,5 @@ include net/websocket.c
 include net/websocket_emscripten.c
 include net/http_proto.c
 include net/http.c
+include net/http_emscripten.c
 include net/event_source.c

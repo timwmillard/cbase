@@ -1,6 +1,6 @@
 /* websocket_emscripten.c under node: echo, subprotocol, binary, close,
  * a refused connection and websocket_close before open. Run by run.sh with
- * the port of echo_server.mjs as argv[1]. */
+ * the port of server.mjs as argv[1]. */
 
 #define WEBC_IMPLEMENTATION
 #include "webc.h"
