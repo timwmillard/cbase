@@ -7,10 +7,12 @@
 #elif defined(_WIN32)
 #include "net_conn_win32.c"
 #elif defined(__EMSCRIPTEN__)
-#error "net: browsers have no sockets; see HTTP_H.md (browser backends)"
+// Browsers have no sockets: websocket_emscripten.c instead.
 #else
 #include "net_conn_unix.c"
 #endif
+
+#ifndef __EMSCRIPTEN__
 
 /* Shared by every backend */
 
@@ -54,3 +56,5 @@ long net_conn_read_some(net_conn *c, void *buf, size_t n, int64_t deadline) {
          return NET_CONN_ERR;
    }
 }
+
+#endif

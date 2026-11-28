@@ -55,7 +55,7 @@ one C file the implementation:
 | macOS / iOS     | Network.framework            | Network.framework (system trust)             |
 | Linux, BSDs     | POSIX sockets + `poll`       | system `libssl` loaded at runtime (`dlopen`) |
 | Windows 8+      | Winsock + `select`           | SChannel (Windows certificate store)         |
-| Browser (planned) | Emscripten: the browser's `WebSocket` and `fetch` | the browser's |
+| Browser (Emscripten) | the browser's `WebSocket` (`fetch` for http: planned) | the browser's |
 
 On Unix the build needs no TLS headers or library: OpenSSL 1.1, OpenSSL 3 or
 LibreSSL is found at runtime (`libssl.so.3`, `libssl.so.1.1`, ...). Set
@@ -68,6 +68,16 @@ Link `webc.h` with:
 - Apple: `-framework Network -framework Security`
 - Windows: `ws2_32 secur32 bcrypt`
 - Elsewhere: `-ldl -lpthread`
+- Emscripten: `-lwebsocket.js`
+
+In the browser build `websocket_*` runs on the browser's `WebSocket`
+(`net/websocket_emscripten.c`): callbacks run on the main thread between
+frames, so hand them off as on native (see below) and the same code works on
+both. The browser owns the handshake, so `headers`, `connect_timeout_ms`,
+`ping_interval_ms` and `max_message_size` are ignored, `on_open`'s `res` has
+no headers, close codes other than 1000 and 3000–4999 are sent as 1000, and
+text messages stop at an embedded NUL. Authenticate with a query parameter
+or a subprotocol. `http_*` has no browser backend yet.
 
 `webc_mailbox.h` needs `-lpthread` outside Apple and Windows; `webc_json.h`
 needs `-lm` where libm is separate.
@@ -306,6 +316,7 @@ net/                the sources of webc.h:
   http.c              HTTP/1.1 client
   http_proto.h/.c     request building, response head, body decoding (no I/O)
   websocket.c                WebSocket client
+  websocket_emscripten.c     the same API on the browser's WebSocket
   websocket_proto.h/.c       RFC 6455 handshake, framing, SHA-1, base64 (no I/O)
   event_source.c               Server-Sent Events parser (no I/O)
   webc.manifest       singleh manifest: these files -> ../webc.h
@@ -330,8 +341,10 @@ feature macros ahead of the hoisted system headers.
 `make test` runs everything: a smoke test of the generated `webc.h` (on macOS
 also with `NET_BACKEND_UNIX`), the single-file header tests in `tests/`, then
 `net/tests/` — the protocol tests and http/websocket against in-process servers on
-127.0.0.1 (about 15 s, no outside network). `make tsan` and `make asan` run
-the same under the sanitizers.
+127.0.0.1 (about 15 s, no outside network). With `emcc` and `node` on the
+PATH it also builds `webc.h` for wasm and runs the browser WebSocket backend
+under node (`net/tests/web/`). `make tsan` and `make asan` run the native
+tests under the sanitizers.
 
 ## Status
 

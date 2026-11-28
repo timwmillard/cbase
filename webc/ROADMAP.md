@@ -356,10 +356,13 @@ backend, provided streaming works (below).
 
 ### Tasks
 
-- [ ] **`net/websocket_emscripten.c`** on `emscripten/websocket.h`, picked
+- [x] **`net/websocket_emscripten.c`** on `emscripten/websocket.h`, picked
       by the manifest under `__EMSCRIPTEN__` instead of `websocket.c` and the
       native core (`net_conn*`, `net_sys`, `websocket_proto`). Start from
-      wobble's `transport_web.c`:
+      wobble's `transport_web.c`. Done: `websocket.c`, `http.c` and the
+      `net_conn` core are `#ifndef __EMSCRIPTEN__`; the pure protocol files
+      still compile, and the preamble marks internal functions unused there.
+      `http_header` moved to `http_proto.c` so both builds have it.
       - `createOnMainThread = true`; callbacks run on the main thread.
       - Text frames arrive NUL-terminated (`numBytes` counts the NUL).
       - `emscripten_websocket_send_utf8_text` wants a C string: copy and
@@ -385,9 +388,11 @@ backend, provided streaming works (below).
       - Redirects: the browser follows them, as native does (section 2);
         `max_redirects = -1` maps to `redirect: "manual"`.
       - Forbidden headers silently dropped by the browser; document.
-- [ ] Build the browser variant in `make test` when `emcc` is available: at
+- [x] Build the browser variant in `make test` when `emcc` is available: at
       least compile `webc.h` for wasm, and a websocket echo test under node
-      or a headless browser later.
+      or a headless browser later. (`net/tests/web/`: echo, subprotocol,
+      binary, close from a callback, refused, close before open; node 22+
+      has a global `WebSocket`.)
 - [ ] Port wobble's web build to the backend (drop `transport_web.c`).
 - [ ] If more than one Phoenix app appears, a `phx_socket_url(server, buf,
       cap)` helper in `webc_phx.h` (the path wobble's transport appends).
@@ -429,7 +434,8 @@ Browser parity first: the items that make native behave like `fetch` /
 3. ~~Buffered responses~~ done
 4. ~~Redirects~~ done
 5. ~~Negotiated subprotocol on open, `websocket_buffered_amount`~~ done
-6. Browser WebSocket backend; port wobble (native and web) to `websocket_*`
+6. ~~Browser WebSocket backend~~ done; port wobble (native and web) to
+   `websocket_*` (wobble's repo, not done here)
 7. Prototype browser HTTP streaming (`EM_JS` fetch shim), then the browser
    HTTP backend
 8. Total timeout, smaller fixes

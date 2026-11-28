@@ -20,6 +20,7 @@ include net/net_conn.h
 include net/net_conn.c
 include net/websocket_proto.c
 include net/websocket.c
+include net/websocket_emscripten.c
 include net/http_proto.c
 include net/http.c
 include net/event_source.c

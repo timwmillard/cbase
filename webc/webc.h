@@ -8,7 +8,8 @@
  *    #include "webc.h"
  *
  * Link with -framework Network -framework Security on Apple, ws2_32 secur32
- * bcrypt on Windows, and -ldl -lpthread elsewhere. Define NET_BACKEND_UNIX
+ * bcrypt on Windows, -lwebsocket.js with Emscripten (WebSocket only, on the
+ * browser's), and -ldl -lpthread elsewhere. Define NET_BACKEND_UNIX
  * with WEBC_IMPLEMENTATION to use the POSIX backend on Apple systems too.
  */
 
@@ -24,8 +25,13 @@
 #endif
 
 // Everything but the API in net.h has internal linkage (see net_internal.h).
+// The browser build leaves the native core's helpers unused.
 #ifdef WEBC_IMPLEMENTATION
+#ifdef __EMSCRIPTEN__
+#define NET_INTERNAL static __attribute__((unused))
+#else
 #define NET_INTERNAL static
+#endif
 #endif
 
 #include <stdbool.h>
@@ -2029,7 +2035,7 @@ bool net_conn_dial(net_conn *c, const char *host, int port, bool tls,
 }
 /* -- end net/net_conn_win32.c -- */
 #elif defined(__EMSCRIPTEN__)
-#error "net: browsers have no sockets; see HTTP_H.md (browser backends)"
+// Browsers have no sockets: websocket_emscripten.c instead.
 #else
 /* Unix core: POSIX sockets and poll, and for TLS the system's libssl
  * (OpenSSL 1.1+, OpenSSL 3 or LibreSSL) loaded at runtime, so the build needs
@@ -2580,6 +2586,8 @@ bool net_conn_dial(net_conn *c, const char *host, int port, bool tls,
 /* -- end net/net_conn_unix.c -- */
 #endif
 
+#ifndef __EMSCRIPTEN__
+
 /* Shared by every backend */
 
 // Waits for events, ignoring wake-ups. False at the deadline or on error.
@@ -2622,6 +2630,8 @@ long net_conn_read_some(net_conn *c, void *buf, size_t n, int64_t deadline) {
          return NET_CONN_ERR;
    }
 }
+
+#endif
 /* -- end net/net_conn.c -- */
 /* websocket_proto.h — the WebSocket protocol (RFC 6455) without any I/O: the
  * HTTP upgrade, frame encoding and an incremental frame reader. Used by
@@ -3260,7 +3270,13 @@ websocket_event websocket_reader_next(websocket_reader *r) {
  * lock.
  */
 
+// The browser build uses its own backend (websocket_emscripten.c).
+#ifndef __EMSCRIPTEN__
 
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 
 #define DEFAULT_CONNECT_TIMEOUT_MS 10000
@@ -3831,7 +3847,249 @@ void websocket_free(websocket *w) {
    if (free_now)
       websocket_destroy(w);
 }
+
+#endif
 /* -- end net/websocket.c -- */
+/* WebSocket client for the browser (Emscripten): websocket_* from net.h on
+ * the browser's own WebSocket, through emscripten/websocket.h. Replaces
+ * websocket.c and the native core under __EMSCRIPTEN__.
+ *
+ * Callbacks run on the browser's main thread, between frames, instead of on
+ * a network thread; code that hands them off (README, "Threads and render
+ * loops") works on both. The browser owns the handshake, pings and limits,
+ * so websocket_request.headers, connect_timeout_ms, ping_interval_ms and
+ * max_message_size are ignored here.
+ */
+
+#ifdef __EMSCRIPTEN__
+
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <emscripten/websocket.h>
+
+
+struct websocket {
+   EMSCRIPTEN_WEBSOCKET_T ws;
+   void (*on_open)(websocket *w, const char *protocol, const http_response *res,
+                   void *user_data);
+   void (*on_message)(websocket *w, const char *data, size_t len, bool binary,
+                      void *user_data);
+   void (*on_close)(websocket *w, int code, const char *reason,
+                    const net_error *err, void *user_data);
+   void *user_data;
+   size_t max_send;
+   char url[2400];
+   bool open, closing, closed, failed;
+   int close_code; // what websocket_close asked for
+   char close_reason[124];
+};
+
+// Main thread only, like every callback here.
+static void report_close(websocket *w, int code, const char *reason,
+                         const net_error *err) {
+   w->open = false;
+   w->closing = true;
+   if (w->closed)
+      return;
+   w->closed = true;
+   if (w->on_close)
+      w->on_close(w, code, reason, err, w->user_data);
+}
+
+static bool on_open(int type, const EmscriptenWebSocketOpenEvent *e,
+                    void *ud) {
+   (void)type;
+   (void)e;
+   websocket *w = ud;
+   if (w->closing)
+      return true; // websocket_close came first; onclose follows
+   w->open = true;
+   char protocol[128] = "";
+   int len = 0;
+   if (emscripten_websocket_get_protocol_length(w->ws, &len) ==
+           EMSCRIPTEN_RESULT_SUCCESS &&
+       len > 0 && len <= (int)sizeof(protocol))
+      emscripten_websocket_get_protocol(w->ws, protocol, (int)sizeof(protocol));
+   // The browser shows no handshake headers.
+   http_response res = {
+       .url = w->url,
+       .status = 101,
+       .version = 11,
+       .reason = "Switching Protocols",
+       .headers = "",
+   };
+   if (w->on_open)
+      w->on_open(w, protocol, &res, w->user_data);
+   return true;
+}
+
+static bool on_message(int type, const EmscriptenWebSocketMessageEvent *e,
+                       void *ud) {
+   (void)type;
+   websocket *w = ud;
+   if (!w->open || !w->on_message)
+      return true;
+   size_t len = e->numBytes;
+   if (e->isText && len > 0)
+      len--; // text arrives NUL-terminated, and numBytes counts the NUL
+   w->on_message(w, len ? (const char *)e->data : "", len, !e->isText,
+                 w->user_data);
+   return true;
+}
+
+// onerror says nothing (the browser hides the cause) and onclose follows.
+static bool on_error(int type, const EmscriptenWebSocketErrorEvent *e,
+                     void *ud) {
+   (void)type;
+   (void)e;
+   ((websocket *)ud)->failed = true;
+   return true;
+}
+
+static bool on_close(int type, const EmscriptenWebSocketCloseEvent *e,
+                     void *ud) {
+   (void)type;
+   websocket *w = ud;
+   bool was_open = w->open;
+   int code = e->code ? e->code : WEBSOCKET_CLOSE_ABNORMAL;
+   if (!was_open && w->closing) {
+      // Closed before it opened, as native: the code we asked for, no error.
+      report_close(w, w->close_code, w->close_reason, NULL);
+      return true;
+   }
+   if (e->wasClean && !w->failed) {
+      report_close(w, code, e->reason, NULL);
+      return true;
+   }
+   net_error err;
+   if (!was_open)
+      net_error_set(&err, NET_ERR_CONNECT, "couldn't reach the server");
+   else
+      net_error_set(&err, NET_ERR_CLOSED, "connection lost (%d)", code);
+   report_close(w, code, e->reason, &err);
+   return true;
+}
+
+// "a", "b" -> "a,b" in out; false if it doesn't fit.
+static bool join_protocols(const char *const *list, char *out, size_t cap) {
+   size_t n = 0;
+   out[0] = '\0';
+   for (int i = 0; list && list[i]; i++) {
+      int m = snprintf(out + n, cap - n, "%s%s", i ? "," : "", list[i]);
+      if (m < 0 || (size_t)m >= cap - n)
+         return false;
+      n += (size_t)m;
+   }
+   return true;
+}
+
+websocket *websocket_start(const websocket_desc *desc,
+                           const websocket_request *req) {
+   if (!req || !req->url || !emscripten_websocket_is_supported())
+      return NULL;
+   net_url u;
+   if (net_url_parse(req->url, &u) != 0 || u.scheme != NET_WS)
+      return NULL;
+   websocket_desc o = desc ? *desc : (websocket_desc){0};
+   websocket *w = calloc(1, sizeof(*w));
+   char *protocols = malloc(4096);
+   if (!w || !protocols ||
+       !join_protocols(req->protocols, protocols, 4096) ||
+       net_url_format(&u, w->url, sizeof(w->url)) < 0) {
+      free(w);
+      free(protocols);
+      return NULL;
+   }
+   w->on_open = o.on_open;
+   w->on_message = o.on_message;
+   w->on_close = o.on_close;
+   w->user_data = o.user_data;
+   w->max_send = o.max_send_buffer;
+
+   EmscriptenWebSocketCreateAttributes attrs;
+   emscripten_websocket_init_create_attributes(&attrs);
+   attrs.url = w->url;
+   attrs.protocols = protocols[0] ? protocols : NULL;
+   attrs.createOnMainThread = true;
+   w->ws = emscripten_websocket_new(&attrs);
+   free(protocols);
+   if (w->ws <= 0) {
+      free(w);
+      return NULL;
+   }
+   emscripten_websocket_set_onopen_callback(w->ws, w, on_open);
+   emscripten_websocket_set_onmessage_callback(w->ws, w, on_message);
+   emscripten_websocket_set_onerror_callback(w->ws, w, on_error);
+   emscripten_websocket_set_onclose_callback(w->ws, w, on_close);
+   return w;
+}
+
+size_t websocket_buffered_amount(websocket *w) {
+   size_t n = 0;
+   emscripten_websocket_get_buffered_amount(w->ws, &n);
+   return n;
+}
+
+static bool can_send(websocket *w, size_t len) {
+   if (!w->open || w->closing)
+      return false;
+   if (!w->max_send)
+      return true;
+   size_t queued = websocket_buffered_amount(w);
+   return len <= w->max_send && queued <= w->max_send - len;
+}
+
+bool websocket_send_text(websocket *w, const char *data, size_t len) {
+   if (!can_send(w, len))
+      return false;
+   // send_utf8_text wants a C string; messages are not NUL-terminated.
+   char *text = malloc(len + 1);
+   if (!text)
+      return false;
+   memcpy(text, data, len);
+   text[len] = '\0';
+   EMSCRIPTEN_RESULT r = emscripten_websocket_send_utf8_text(w->ws, text);
+   free(text);
+   return r == EMSCRIPTEN_RESULT_SUCCESS;
+}
+
+bool websocket_send_binary(websocket *w, const void *data, size_t len) {
+   if (!can_send(w, len) || len > UINT32_MAX)
+      return false;
+   return emscripten_websocket_send_binary(w->ws, (void *)data,
+                                           (uint32_t)len) ==
+          EMSCRIPTEN_RESULT_SUCCESS;
+}
+
+void websocket_close(websocket *w, int code, const char *reason) {
+   if (w->closing)
+      return;
+   w->closing = true;
+   w->close_code = code;
+   snprintf(w->close_reason, sizeof(w->close_reason), "%s",
+            reason ? reason : "");
+   // Browsers only let scripts send 1000 and 3000-4999.
+   unsigned short c =
+       code == 1000 || (code >= 3000 && code <= 4999) ? (unsigned short)code
+                                                      : 1000;
+   emscripten_websocket_close(w->ws, c, w->close_reason);
+}
+
+void websocket_free(websocket *w) {
+   if (!w)
+      return;
+   // delete drops the handlers, so no callback runs after this.
+   if (!w->closed)
+      emscripten_websocket_close(w->ws, 1000, "");
+   emscripten_websocket_delete(w->ws);
+   free(w);
+}
+
+#endif
+/* -- end net/websocket_emscripten.c -- */
 /* http_proto.h — HTTP/1.1 without any I/O: the request head, the response
  * head and an incremental body decoder (Content-Length, chunked, until
  * close). Used by http.c and by the tests' server.
@@ -3902,6 +4160,7 @@ NET_INTERNAL long http_body_decode(http_body *b, const char *in, size_t len,
 
 #endif
 /* -- end net/http_proto.h -- */
+
 
 
 static bool name_is(const char *s, size_t len, const char *name) {
@@ -3977,6 +4236,11 @@ const char *http_header_find(const char *headers, size_t headers_len,
       line = eol + 1;
    }
    return NULL;
+}
+
+const char *http_header(const http_response *res, const char *name,
+                        size_t *len) {
+   return http_header_find(res->headers, res->headers_len, name, len);
 }
 
 // Case-insensitive search for a token in a header value.
@@ -4173,7 +4437,15 @@ long http_body_decode(http_body *b, const char *in, size_t len,
  * it); lock guards conn and the flags. Order: cb_lock, lock.
  */
 
+// No browser backend for http yet (ROADMAP section 7): http_start is not
+// defined in an Emscripten build.
+#ifndef __EMSCRIPTEN__
 
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 
 #define DEFAULT_CONNECT_TIMEOUT_MS 10000
@@ -4214,11 +4486,6 @@ struct http {
 };
 
 static NET_THREAD_LOCAL http *http_current;
-
-const char *http_header(const http_response *res, const char *name,
-                        size_t *len) {
-   return http_header_find(res->headers, res->headers_len, name, len);
-}
 
 /* Callbacks, held under cb_lock */
 
@@ -4680,6 +4947,8 @@ void http_free(http *h) {
    if (free_now)
       http_destroy(h);
 }
+
+#endif
 /* -- end net/http.c -- */
 
 

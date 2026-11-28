@@ -6,6 +6,9 @@
  * lock.
  */
 
+// The browser build uses its own backend (websocket_emscripten.c).
+#ifndef __EMSCRIPTEN__
+
 #include "net.h"
 
 #include <stdio.h>
@@ -585,3 +588,5 @@ void websocket_free(websocket *w) {
    if (free_now)
       websocket_destroy(w);
 }
+
+#endif

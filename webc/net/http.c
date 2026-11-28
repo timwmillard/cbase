@@ -5,6 +5,10 @@
  * it); lock guards conn and the flags. Order: cb_lock, lock.
  */
 
+// No browser backend for http yet (ROADMAP section 7): http_start is not
+// defined in an Emscripten build.
+#ifndef __EMSCRIPTEN__
+
 #include "net.h"
 
 #include <ctype.h>
@@ -55,11 +59,6 @@ struct http {
 };
 
 static NET_THREAD_LOCAL http *http_current;
-
-const char *http_header(const http_response *res, const char *name,
-                        size_t *len) {
-   return http_header_find(res->headers, res->headers_len, name, len);
-}
 
 /* Callbacks, held under cb_lock */
 
@@ -521,3 +520,5 @@ void http_free(http *h) {
    if (free_now)
       http_destroy(h);
 }
+
+#endif

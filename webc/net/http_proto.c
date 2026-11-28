@@ -1,5 +1,7 @@
 #include "http_proto.h"
 
+#include "net.h"
+
 #include <ctype.h>
 #include <stdio.h>
 #include <string.h>
@@ -77,6 +79,11 @@ const char *http_header_find(const char *headers, size_t headers_len,
       line = eol + 1;
    }
    return NULL;
+}
+
+const char *http_header(const http_response *res, const char *name,
+                        size_t *len) {
+   return http_header_find(res->headers, res->headers_len, name, len);
 }
 
 // Case-insensitive search for a token in a header value.
