@@ -311,8 +311,8 @@ typedef struct {
    char events[256];
 } result;
 
-static void on_event(event_source_parser *p, const char *event,
-                     const char *data, size_t len, void *user);
+static void on_event(event_source_parser *p, const event_source_event *ev,
+                     void *user);
 
 static void result_init(result *r) {
    memset(r, 0, sizeof(*r));
@@ -330,13 +330,12 @@ static void result_free(result *r) {
    pthread_cond_destroy(&r->cond);
 }
 
-static void on_event(event_source_parser *p, const char *event,
-                     const char *data, size_t len, void *user) {
+static void on_event(event_source_parser *p, const event_source_event *ev,
+                     void *user) {
    (void)p;
    result *r = user;
-   (void)len;
    size_t n = strlen(r->events);
-   snprintf(r->events + n, sizeof(r->events) - n, "%s:%s;", event, data);
+   snprintf(r->events + n, sizeof(r->events) - n, "%s:%s;", ev->type, ev->data);
 }
 
 static void on_response(http *h, const http_response *res, void *user) {

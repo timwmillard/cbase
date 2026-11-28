@@ -279,9 +279,11 @@ A `.tls` sub-struct shared by `http_desc` and `websocket_desc`:
 
 ## 5. SSE features
 
-- [ ] Report `id:` in the event callback and `retry:` to the caller
+- [x] Report `id:` in the event callback and `retry:` to the caller
       (dropped today, `event_source.c:75`), so an app can reconnect with
-      `Last-Event-ID`.
+      `Last-Event-ID`. The callback takes an `event_source_event`
+      (`type`, `id`, `data`, `len`); the parser keeps `last_id` (it carries
+      over between events, per the spec) and `retry_ms`.
 
 ## 6. Library-wide
 

@@ -539,13 +539,12 @@ typedef struct {
    size_t len;
 } event_source_log;
 
-static void on_sse(event_source_parser *p, const char *event, const char *data,
-                   size_t len, void *user) {
-   (void)p;
+static void on_sse(event_source_parser *p, const event_source_event *ev,
+                   void *user) {
    event_source_log *l = user;
-   CHECK(data[len] == '\0');
+   CHECK(ev->data[ev->len] == '\0' && ev->id == p->last_id);
    l->len += (size_t)snprintf(l->log + l->len, sizeof(l->log) - l->len,
-                              "[%s|%s]", event, data);
+                              "[%s|%s|%s]", ev->type, ev->id, ev->data);
 }
 
 static void test_sse(void) {
@@ -570,13 +569,28 @@ static void test_sse(void) {
          size_t k = len - i < step ? len - i : step;
          CHECK(event_source_feed(&p, s + i, k));
       }
-      CHECK(strcmp(l.log, "[message|{\"a\":1}][update|line1\nline2]"
-                          "[message|][message|[DONE]]") == 0);
+      CHECK(strcmp(l.log, "[message||{\"a\":1}][update|7|line1\nline2]"
+                          "[message|7|][message|7|[DONE]]") == 0);
+      CHECK(strcmp(p.last_id, "7") == 0 && p.retry_ms == -1);
       event_source_free(&p);
    }
 
+   // id carries over, can be reset with an empty id:, and survives an event
+   // that is never dispatched; retry: takes only digits.
    event_source_parser p;
    event_source_log l = {0};
+   event_source_init(&p, &(event_source_desc){.on_event = on_sse,
+                                              .user_data = &l});
+   const char *more = "id: a\nretry: 3000\n\n"   // no data: not sent
+                      "data: x\n\n"
+                      "retry: 12x\nid\ndata: y\n\n" // id with no value
+                      "id: b\0c\ndata: z\n\n";       // NUL: id ignored
+   CHECK(event_source_feed(&p, more, 68));
+   CHECK(strcmp(l.log, "[message|a|x][message||y][message||z]") == 0);
+   CHECK(p.retry_ms == 3000 && strcmp(p.last_id, "") == 0);
+   event_source_free(&p);
+
+   l = (event_source_log){0};
    event_source_init(&p, &(event_source_desc){
                              .on_event = on_sse, .user_data = &l, .max = 16});
    CHECK(!event_source_feed(&p, "data: 0123456789abcdef\n", 23));

@@ -203,15 +203,23 @@ void websocket_free(websocket *w);
 /* Server-Sent Events ---------------------------------------------------- */
 
 // A text/event-stream parser without any I/O. Feed it the body bytes as they
-// arrive (e.g. from http's on_data); it calls back once per event.
+// arrive (e.g. from http's on_data); it calls back once per event. It is not
+// the browser's EventSource: http does the request (any method, headers and
+// body, as LLM APIs need), and reconnecting is the caller's choice, with
+// last_id (send it as Last-Event-ID) and retry_ms below.
 
 typedef struct event_source_parser event_source_parser;
 
-// event is the event: field, "message" when there was none. data is the
-// data: lines joined with "\n", NUL-terminated. Both are valid during the
-// call only.
-typedef void (*event_source_event_fn)(event_source_parser *p, const char *event,
-                                      const char *data, size_t len,
+// All NUL-terminated and valid during the call only.
+typedef struct {
+   const char *type; // the event: field, "message" when there was none
+   const char *id;   // the last event ID so far (it carries over), "" if none
+   const char *data; // the data: lines joined with "\n"
+   size_t len;       // of data
+} event_source_event;
+
+typedef void (*event_source_event_fn)(event_source_parser *p,
+                                      const event_source_event *ev,
                                       void *user_data);
 
 //    event_source_init(&p, &(event_source_desc){.on_event = on_event,
@@ -222,9 +230,14 @@ typedef struct {
    size_t max; // the largest line or event accepted, 0 = 1 MiB
 } event_source_desc;
 
-// Public so it can live on the stack or inside another struct; treat the
-// fields as private.
+// Public so it can live on the stack or inside another struct. last_id and
+// retry_ms may be read (between feeds, or in on_event); treat the rest as
+// private.
 struct event_source_parser {
+   const char *last_id; // the last id: field, "" if none; for Last-Event-ID
+   int retry_ms;        // the last valid retry: field, -1 if none
+   char *id_buf;
+   size_t id_cap;
    event_source_event_fn on_event;
    void *user_data;
    size_t max; // of one line and of one event's data

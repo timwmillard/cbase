@@ -254,9 +254,15 @@ A parser without I/O; feed it body bytes, e.g. from `http`'s `on_data`:
 ```c
 event_source_parser p;
 event_source_init(&p, &(event_source_desc){.on_event = on_event, .user_data = ctx});
-event_source_feed(&p, data, len); // calls on_event(p, event, data, len, ud) per event
+event_source_feed(&p, data, len); // calls on_event(p, &ev, ud) per event
 event_source_free(&p);
 ```
+
+`ev` has `type` (`event:`, default `"message"`), `id`, `data` and `len`.
+It is a parser, not the browser's `EventSource`: the request is an ordinary
+`http_start` (POST, headers and a body work, as LLM APIs need) and
+reconnecting is up to you. To resume, send `p.last_id` as `Last-Event-ID`
+after waiting `p.retry_ms` (-1 if the server set none).
 
 ## Mailbox (`webc_mailbox.h`)
 

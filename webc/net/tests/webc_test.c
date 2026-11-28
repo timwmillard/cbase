@@ -14,13 +14,13 @@ static int failures;
       }                                                                        \
    } while (0)
 
-static void on_event(event_source_parser *p, const char *event,
-                     const char *data, size_t len, void *user) {
+static void on_event(event_source_parser *p, const event_source_event *ev,
+                     void *user) {
    (void)p;
    int *n = user;
    (*n)++;
-   CHECK(strcmp(event, "message") == 0);
-   CHECK(len == 2 && strcmp(data, "hi") == 0);
+   CHECK(strcmp(ev->type, "message") == 0 && strcmp(ev->id, "") == 0);
+   CHECK(ev->len == 2 && strcmp(ev->data, "hi") == 0);
 }
 
 int main(void) {

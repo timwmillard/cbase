@@ -246,15 +246,23 @@ void websocket_free(websocket *w);
 /* Server-Sent Events ---------------------------------------------------- */
 
 // A text/event-stream parser without any I/O. Feed it the body bytes as they
-// arrive (e.g. from http's on_data); it calls back once per event.
+// arrive (e.g. from http's on_data); it calls back once per event. It is not
+// the browser's EventSource: http does the request (any method, headers and
+// body, as LLM APIs need), and reconnecting is the caller's choice, with
+// last_id (send it as Last-Event-ID) and retry_ms below.
 
 typedef struct event_source_parser event_source_parser;
 
-// event is the event: field, "message" when there was none. data is the
-// data: lines joined with "\n", NUL-terminated. Both are valid during the
-// call only.
-typedef void (*event_source_event_fn)(event_source_parser *p, const char *event,
-                                      const char *data, size_t len,
+// All NUL-terminated and valid during the call only.
+typedef struct {
+   const char *type; // the event: field, "message" when there was none
+   const char *id;   // the last event ID so far (it carries over), "" if none
+   const char *data; // the data: lines joined with "\n"
+   size_t len;       // of data
+} event_source_event;
+
+typedef void (*event_source_event_fn)(event_source_parser *p,
+                                      const event_source_event *ev,
                                       void *user_data);
 
 //    event_source_init(&p, &(event_source_desc){.on_event = on_event,
@@ -265,9 +273,14 @@ typedef struct {
    size_t max; // the largest line or event accepted, 0 = 1 MiB
 } event_source_desc;
 
-// Public so it can live on the stack or inside another struct; treat the
-// fields as private.
+// Public so it can live on the stack or inside another struct. last_id and
+// retry_ms may be read (between feeds, or in on_event); treat the rest as
+// private.
 struct event_source_parser {
+   const char *last_id; // the last id: field, "" if none; for Last-Event-ID
+   int retry_ms;        // the last valid retry: field, -1 if none
+   char *id_buf;
+   size_t id_cap;
    event_source_event_fn on_event;
    void *user_data;
    size_t max; // of one line and of one event's data
@@ -5718,11 +5731,14 @@ void event_source_init(event_source_parser *p, const event_source_desc *desc) {
    p->on_event = o.on_event;
    p->user_data = o.user_data;
    p->max = o.max ? o.max : DEFAULT_MAX;
+   p->last_id = "";
+   p->retry_ms = -1;
 }
 
 void event_source_free(event_source_parser *p) {
    free(p->line);
    free(p->data);
+   free(p->id_buf);
    memset(p, 0, sizeof(*p));
 }
 
@@ -5750,9 +5766,14 @@ static bool line_done(event_source_parser *p) {
       if (p->data_len) {
          p->data_len--; // the last data line's "\n"
          p->data[p->data_len] = '\0';
+         event_source_event ev = {
+             .type = p->event[0] ? p->event : "message",
+             .id = p->last_id,
+             .data = p->data,
+             .len = p->data_len,
+         };
          if (p->on_event)
-            p->on_event(p, p->event[0] ? p->event : "message", p->data,
-                        p->data_len, p->user_data);
+            p->on_event(p, &ev, p->user_data);
       }
       p->data_len = 0;
       p->event[0] = '\0';
@@ -5778,8 +5799,24 @@ static bool line_done(event_source_parser *p) {
       p->data[p->data_len++] = '\n';
    } else if (name_len == 5 && memcmp(line, "event", 5) == 0) {
       snprintf(p->event, sizeof(p->event), "%.*s", (int)value_len, value);
+   } else if (name_len == 2 && memcmp(line, "id", 2) == 0) {
+      // An id with a NUL in it is ignored (the spec's rule).
+      if (!memchr(value, '\0', value_len)) {
+         if (!event_source_reserve(&p->id_buf, &p->id_cap, value_len + 1))
+            return false;
+         memcpy(p->id_buf, value, value_len);
+         p->id_buf[value_len] = '\0';
+         p->last_id = p->id_buf;
+      }
+   } else if (name_len == 5 && memcmp(line, "retry", 5) == 0) {
+      long ms = 0;
+      size_t i = 0;
+      while (i < value_len && value[i] >= '0' && value[i] <= '9' &&
+             ms < 100000000)
+         ms = ms * 10 + (value[i++] - '0');
+      if (value_len && i == value_len)
+         p->retry_ms = (int)ms; // only ASCII digits count
    }
-   // id and retry are for reconnecting, which is the caller's job.
    return true;
 }
 
