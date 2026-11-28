@@ -120,6 +120,13 @@ int http_parse_head(const char *buf, size_t len, bool head_request,
       return -1;
    }
    h->status = (buf[9] - '0') * 100 + (buf[10] - '0') * 10 + (buf[11] - '0');
+   h->version = buf[7] == '0' ? 10 : 11;
+   if (line_end - buf > 13 && buf[12] == ' ') {
+      h->reason = buf + 13;
+      h->reason_len = (size_t)(line_end - h->reason);
+   } else {
+      h->reason = line_end;
+   }
    h->headers = line_end + 2;
    h->headers_len = (size_t)(end - h->headers);
 

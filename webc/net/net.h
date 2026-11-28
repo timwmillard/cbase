@@ -52,8 +52,14 @@ typedef struct http http;
 
 typedef struct {
    int status;
+   int version;         // 10 or 11: HTTP/1.0 or HTTP/1.1
+   const char *reason;  // the reason phrase ("Not Found"), may be ""
    const char *headers; // the raw header lines, "Name: value\r\n" each
    size_t headers_len;
+   // Buffered mode (no on_data), in on_done after success: the whole body,
+   // NUL-terminated ("" when empty). NULL otherwise.
+   const char *body;
+   size_t body_len;
 } http_response;
 
 // What to send.
@@ -69,19 +75,28 @@ typedef struct {
 typedef struct {
    int connect_timeout_ms; // 0 = default (10 s)
    int idle_timeout_ms;    // 0 = default (120 s), -1 = none
+   size_t max_body_size;   // buffered mode: 0 = default (64 MiB)
 
    // Run on a network thread: on_response once the head arrives, on_data for
    // each piece of the body, and on_done exactly once, last. A non-2xx status
    // is not an error; err is NULL on success. All optional.
+   //
+   // Without on_data the body is buffered, like fetch's response.text():
+   // on_done gets it in res->body. A body over max_body_size fails with
+   // NET_ERR_TOO_LARGE; it is never truncated.
+   //
+   // on_done's res is NULL if no response head arrived; otherwise its status
+   // and headers are valid during the call, also after an error.
    void (*on_response)(http *h, const http_response *res, void *user_data);
    void (*on_data)(http *h, const char *data, size_t len, void *user_data);
-   void (*on_done)(http *h, const net_error *err, void *user_data);
+   void (*on_done)(http *h, const http_response *res, const net_error *err,
+                   void *user_data);
    void *user_data;
 } http_desc;
 
 //    http *h = http_start(
-//       &(http_desc){.on_data = on_data, .on_done = on_done, .user_data = ctx},
-//       &(http_request){.url = "https://example.com/"});
+//       &(http_desc){.on_done = on_done, .user_data = ctx}, // buffered
+//       &(http_request){.url = "https://example.com/data.json"});
 //
 // Sends the request on a new network thread and returns at once. desc may be
 // NULL for the defaults (and no callbacks); both are copied. NULL only for a
@@ -94,7 +109,7 @@ http *http_start(const http_desc *desc, const http_request *req);
 void http_free(http *h);
 
 // The value of a response header (case-insensitive name), or NULL. Not
-// NUL-terminated: *len is its length. Valid during on_response.
+// NUL-terminated: *len is its length. Valid during on_response and on_done.
 const char *http_header(const http_response *res, const char *name,
                         size_t *len);
 

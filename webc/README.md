@@ -118,28 +118,43 @@ still waiting.
 `http_desc` is *how* to send (timeouts, callbacks; reusable, NULL for the
 defaults), `http_request` is *what* to send.
 
+Without `on_data` the body is buffered, like `fetch`'s `response.text()`,
+and arrives with the status and headers in `on_done`:
+
+```c
+static void on_done(http *h, const http_response *res, const net_error *err,
+                    void *ud) {
+   if (err)
+      fprintf(stderr, "error %d: %s\n", err->code, err->message);
+   else
+      printf("%d %s: %.*s\n", res->status, res->reason,
+             (int)res->body_len, res->body); // NUL-terminated too
+   // copy what you need and hand it to the UI thread; it calls http_free(h)
+}
+
+http *h = http_start(
+   &(http_desc){.on_done = on_done},
+   &(http_request){
+      .url = "https://example.com/data.json",
+      .headers = (const char *[]){"Accept: application/json", NULL},
+   });
+```
+
+With `on_data` the body is streamed instead (SSE, downloads) and
+`res->body` stays NULL:
+
 ```c
 static void on_data(http *h, const char *data, size_t len, void *ud) {
    fwrite(data, 1, len, stdout);
 }
-
-static void on_done(http *h, const net_error *err, void *ud) {
-   if (err)
-      fprintf(stderr, "error %d: %s\n", err->code, err->message);
-   // signal the main thread; it calls http_free(h)
-}
-
-http *h = http_start(
-   &(http_desc){.on_data = on_data, .on_done = on_done},
-   &(http_request){
-      .url = "https://example.com/",
-      .headers = (const char *[]){"Accept: text/html", NULL},
-   });
 ```
 
 - `method` defaults to GET, or POST when `body` is set.
-- `on_response` runs once the head arrives; `http_header()` looks up a
-  response header (valid during that callback only).
+- A buffered body over `max_body_size` (default 64 MiB) fails with
+  `NET_ERR_TOO_LARGE`; it is never truncated.
+- `on_response` runs once the head arrives. `on_done`'s `res` is NULL only
+  if no head arrived; its status, reason, `version` and headers
+  (`http_header()`) are valid during both callbacks, also after an error.
 - A non-2xx status is not an error; `on_done`'s `err` is NULL on success.
 - Defaults: 10 s connect timeout, 120 s idle timeout.
 

@@ -210,6 +210,10 @@ typedef struct {
    size_t body_len;
    char error[512];
    int error_code;
+   int done_status; // from on_done's res, -1 when it was NULL
+   char reason[32], done_x_test[16];
+   bool done_body_null;
+   bool buffered; // no on_data
    bool free_on_data;
    event_source_parser event_source;
    bool use_sse;
@@ -275,11 +279,28 @@ static void on_data(http *h, const char *data, size_t len, void *user) {
       http_free(h); // from inside a callback
 }
 
-static void on_done(http *h, const net_error *err, void *user) {
+static void on_done(http *h, const http_response *res, const net_error *err,
+                    void *user) {
    (void)h;
    result *r = user;
    pthread_mutex_lock(&r->lock);
    r->dones++;
+   r->done_status = res ? res->status : -1;
+   r->done_body_null = !res || !res->body;
+   if (res) {
+      snprintf(r->reason, sizeof(r->reason), "%s", res->reason);
+      size_t len;
+      const char *v = http_header(res, "x-test", &len); // still valid here
+      if (v)
+         snprintf(r->done_x_test, sizeof(r->done_x_test), "%.*s", (int)len, v);
+   }
+   if (res && res->body) {
+      CHECK(!err && res->body[res->body_len] == '\0');
+      free(r->body);
+      r->body = malloc(res->body_len + 1);
+      memcpy(r->body, res->body, res->body_len + 1);
+      r->body_len = res->body_len;
+   }
    CHECK(!err || (err->code != NET_OK && err->message[0]));
    r->error_code = err ? err->code : NET_OK;
    snprintf(r->error, sizeof(r->error), "%s", err ? err->message : "");
@@ -291,11 +312,14 @@ static void on_done(http *h, const net_error *err, void *user) {
 static http_desc desc_for(result *r, const http_desc *o) {
    http_desc d = o ? *o : (http_desc){0};
    d.on_response = on_response;
-   d.on_data = on_data;
+   d.on_data = r->buffered ? NULL : on_data;
    d.on_done = on_done;
    d.user_data = r;
    return d;
 }
+
+// Buffered mode: no on_data.
+
 
 // Waits until done (or some body arrived, with want_data) or 10 s pass.
 static bool wait_for(result *r, bool want_data) {
@@ -330,6 +354,11 @@ static http *get(const char *path, result *r, const http_desc *o) {
    return send_req(path, r, o, NULL);
 }
 
+static http *get_buffered(const char *path, result *r, size_t max) {
+   r->buffered = true;
+   return get(path, r, &(http_desc){.max_body_size = max});
+}
+
 static void test_simple(void) {
    result r;
    result_init(&r);
@@ -339,6 +368,9 @@ static void test_simple(void) {
    CHECK(r.error[0] == '\0');
    CHECK(r.body && strcmp(r.body, "hello world") == 0);
    CHECK(strcmp(r.x_test, "yes") == 0);
+   CHECK(r.done_status == 200 && strcmp(r.reason, "OK") == 0);
+   CHECK(strcmp(r.done_x_test, "yes") == 0);
+   CHECK(r.done_body_null); // streamed: no body in on_done
    http_free(h);
    result_free(&r);
 
@@ -395,6 +427,69 @@ static void test_post_and_big(void) {
    for (size_t i = 0; same && i < BIG_SIZE; i++)
       same = r.body[i] == (char)('a' + i % 26);
    CHECK(same);
+   http_free(h);
+   result_free(&r);
+}
+
+static void test_buffered(void) {
+   // Content-Length, chunked and until-close bodies.
+   const char *paths[] = {"/length", "/chunked", "/close", "/404"};
+   const char *bodies[] = {"hello world", "one two three", "until the end",
+                           "nope"};
+   for (int i = 0; i < 4; i++) {
+      result r;
+      result_init(&r);
+      http *h = get_buffered(paths[i], &r, 0);
+      CHECK(wait_for(&r, false));
+      CHECK(r.dones == 1 && r.error[0] == '\0' && !r.done_body_null);
+      CHECK(r.body && strcmp(r.body, bodies[i]) == 0);
+      http_free(h);
+      result_free(&r);
+   }
+
+   result r;
+   result_init(&r);
+   http *h = get_buffered("/404", &r, 0);
+   CHECK(wait_for(&r, false));
+   CHECK(r.done_status == 404 && strcmp(r.reason, "Not Found") == 0);
+   http_free(h);
+   result_free(&r);
+
+   result_init(&r);
+   h = get_buffered("/big", &r, 0);
+   CHECK(wait_for(&r, false));
+   CHECK(r.error[0] == '\0' && r.body_len == BIG_SIZE);
+   http_free(h);
+   result_free(&r);
+
+   // Over the limit: refused from Content-Length, or as a chunked body grows.
+   result_init(&r);
+   h = get_buffered("/big", &r, 1000);
+   CHECK(wait_for(&r, false));
+   CHECK(r.error_code == NET_ERR_TOO_LARGE && r.done_body_null);
+   CHECK(r.done_status == 200);
+   http_free(h);
+   result_free(&r);
+
+   result_init(&r);
+   h = get_buffered("/chunked", &r, 8);
+   CHECK(wait_for(&r, false));
+   CHECK(r.error_code == NET_ERR_TOO_LARGE && r.done_body_null);
+   http_free(h);
+   result_free(&r);
+
+   result_init(&r);
+   h = get_buffered("/chunked", &r, 13); // exactly fits
+   CHECK(wait_for(&r, false));
+   CHECK(r.error[0] == '\0' && r.body && strcmp(r.body, "one two three") == 0);
+   http_free(h);
+   result_free(&r);
+
+   // A failure before any head: res is NULL.
+   result_init(&r);
+   h = get_buffered("/garbage", &r, 0);
+   CHECK(wait_for(&r, false));
+   CHECK(r.done_status == -1 && r.error_code == NET_ERR_PROTOCOL);
    http_free(h);
    result_free(&r);
 }
@@ -497,6 +592,7 @@ int main(void) {
    port = start_server();
    test_simple();
    test_post_and_big();
+   test_buffered();
    test_sse_stream();
    test_errors();
    test_free_mid_stream();

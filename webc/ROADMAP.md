@@ -186,15 +186,18 @@ callback takes the parser.
 Most UI requests are "GET this JSON". `fetch()` hands back the whole body;
 webc should too, without a blocking call.
 
-- [ ] When `on_data` is NULL the body is collected (up to `max_body_size`,
+- [x] When `on_data` is NULL the body is collected (up to `max_body_size`,
       default 64 MiB; beyond that fails with `NET_ERR_TOO_LARGE`, never
       truncates) and delivered with the terminal callback. `http_response`
       gains `body` / `body_len` (NUL-terminated), and `on_done` receives the
       response so status, headers and body arrive together:
       `on_done(h, const http_response *res, const net_error *err, ud)`.
-- [ ] Response headers are only valid during `on_response`; in buffered mode
+- [x] Response headers are only valid during `on_response`; in buffered mode
       they are kept with the response and valid during `on_done`.
-- [ ] Expose HTTP version and reason phrase in `http_response` (cheap).
+      (Done for both modes: the head is copied once, so `on_done` always has
+      status and headers when a head arrived; `res` is NULL otherwise. The
+      body is only set on success.)
+- [x] Expose HTTP version and reason phrase in `http_response` (cheap).
 
 ### Symbol visibility
 
@@ -318,9 +321,9 @@ HTTP vs `fetch`:
 | rejects only on network error; 404 resolves | `on_done(err)`; non-2xx is not an error | ✓ |
 | `AbortController` | `http_free` | ✓ |
 | `response.body` stream | `on_data` | ✓ (see the streaming caveat below) |
-| `response.text()` / `.json()` | missing | section 1, buffered responses |
+| `response.text()` / `.json()` | no `on_data`: `res->body` in `on_done` | ✓ (`.json()` via `webc_json.h`) |
 | follows redirects by default | doesn't | section 2; today the same code works on the web and fails natively on a 301 |
-| `status`, `headers.get()` | `status`, `http_header()` | ✓ (`statusText`, final `url` missing) |
+| `status`, `statusText`, `headers.get()` | `status`, `reason`, `http_header()` | ✓ (final `url` missing) |
 | no timeout by default | connect / idle timeouts | native extra |
 | forbidden headers (`Host`, `Cookie`, `User-Agent`, ...), CORS | anything goes, no CORS | native only |
 
@@ -418,7 +421,7 @@ Browser parity first: the items that make native behave like `fetch` /
 
 1. CUI `cui_app_wake` (upstream: CUI is vendored in `base_cui/deps/CUI`)
 2. ~~Error codes and the single terminal callback (http + websocket)~~ done
-3. Buffered responses
+3. ~~Buffered responses~~ done
 4. Redirects
 5. Negotiated subprotocol on open, `websocket_buffered_amount`
 6. Browser WebSocket backend; port wobble (native and web) to `websocket_*`

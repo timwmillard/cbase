@@ -33,6 +33,9 @@ typedef enum {
 
 typedef struct {
    int status;
+   int version;           // 10 or 11
+   const char *reason;    // the reason phrase, not NUL-terminated
+   size_t reason_len;
    const char *headers; // the header lines, each ending in CRLF
    size_t headers_len;
    http_body_kind body;

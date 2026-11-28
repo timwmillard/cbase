@@ -302,6 +302,7 @@ static void test_http_head(void) {
    CHECK(http_parse_head(r, len, false, &h, &used, err, sizeof(err)) == 1);
    CHECK(h.status == 200 && h.body == HTTP_BODY_CHUNKED);
    CHECK(strcmp(r + used, "5\r\nhello") == 0);
+   CHECK(h.version == 11 && h.reason_len == 2 && memcmp(h.reason, "OK", 2) == 0);
    size_t vlen;
    const char *v =
        http_header_find(h.headers, h.headers_len, "content-type", &vlen);
@@ -312,14 +313,21 @@ static void test_http_head(void) {
    CHECK(http_parse_head(r, strlen(r), false, &h, &used, err, sizeof(err)) ==
          1);
    CHECK(h.status == 404 && h.body == HTTP_BODY_LENGTH && h.length == 12);
+   CHECK(h.reason_len == 9 && memcmp(h.reason, "Not Found", 9) == 0);
    CHECK(used == strlen(r));
    CHECK(http_parse_head(r, strlen(r), true, &h, &used, err, sizeof(err)) == 1);
    CHECK(h.body == HTTP_BODY_NONE);
+
+   r = "HTTP/1.1 204\r\n\r\n"; // no reason phrase
+   CHECK(http_parse_head(r, strlen(r), false, &h, &used, err, sizeof(err)) ==
+         1);
+   CHECK(h.status == 204 && h.reason_len == 0 && h.reason);
 
    r = "HTTP/1.0 200 OK\r\n\r\n";
    CHECK(http_parse_head(r, strlen(r), false, &h, &used, err, sizeof(err)) ==
          1);
    CHECK(h.body == HTTP_BODY_CLOSE && h.headers_len == 0);
+   CHECK(h.version == 10);
    r = "HTTP/1.1 204 No Content\r\nContent-Length: 5\r\n\r\n";
    CHECK(http_parse_head(r, strlen(r), false, &h, &used, err, sizeof(err)) ==
          1);

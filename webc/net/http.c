@@ -19,20 +19,29 @@
 
 #define DEFAULT_CONNECT_TIMEOUT_MS 10000
 #define DEFAULT_IDLE_TIMEOUT_MS    120000
+#define DEFAULT_MAX_BODY_SIZE      ((size_t)64 << 20)
 #define READ_SIZE                  16384
 
 struct http {
    void (*on_response)(http *h, const http_response *res, void *user_data);
    void (*on_data)(http *h, const char *data, size_t len, void *user_data);
-   void (*on_done)(http *h, const net_error *err, void *user_data);
+   void (*on_done)(http *h, const http_response *res, const net_error *err,
+                   void *user_data);
    void *user_data;
    net_url url;
    char method[16];
    char **headers;
-   uint8_t *body;
-   size_t body_len;
+   uint8_t *req_body;
+   size_t req_body_len;
    bool has_body;
    int connect_timeout_ms, idle_timeout_ms;
+   size_t max_body; // buffered mode (no on_data)
+
+   // Network thread only.
+   char *head; // a copy of the response head, once it arrived
+   http_response res;
+   char *body; // buffered mode
+   size_t body_len, body_cap;
 
    net_mutex cb_lock;
    bool freed; // under cb_lock: no more callbacks
@@ -51,29 +60,84 @@ const char *http_header(const http_response *res, const char *name,
 
 /* Callbacks, held under cb_lock */
 
-static void emit_response(http *h, const http_head *head) {
+static void emit_response(http *h) {
    net_mutex_lock(&h->cb_lock);
-   if (!h->freed && h->on_response) {
-      http_response res = {head->status, head->headers, head->headers_len};
-      h->on_response(h, &res, h->user_data);
-   }
+   if (!h->freed && h->on_response)
+      h->on_response(h, &h->res, h->user_data);
    net_mutex_unlock(&h->cb_lock);
 }
 
 static void emit_data(http *h, const char *data, size_t len) {
-   if (!len)
-      return;
    net_mutex_lock(&h->cb_lock);
-   if (!h->freed && h->on_data)
+   if (!h->freed)
       h->on_data(h, data, len, h->user_data);
    net_mutex_unlock(&h->cb_lock);
 }
 
-static void emit_done(http *h, const net_error *err) {
+static void emit_done(http *h, const http_response *res, const net_error *err) {
    net_mutex_lock(&h->cb_lock);
    if (!h->freed && h->on_done)
-      h->on_done(h, err, h->user_data);
+      h->on_done(h, res, err, h->user_data);
    net_mutex_unlock(&h->cb_lock);
+}
+
+static void too_large(http *h, net_error *err) {
+   // No %zu: older Windows C runtimes lack it.
+   net_error_set(err, NET_ERR_TOO_LARGE, "response body over %llu bytes",
+                 (unsigned long long)h->max_body);
+}
+
+// Streams body bytes to on_data, or collects them without one. False with
+// err set when the buffered body grows past max_body.
+static bool deliver(http *h, const char *data, size_t len, net_error *err) {
+   if (!len)
+      return true;
+   if (h->on_data) {
+      emit_data(h, data, len);
+      return true;
+   }
+   if (len > h->max_body - h->body_len) {
+      too_large(h, err);
+      return false;
+   }
+   if (h->body_len + len + 1 > h->body_cap) {
+      size_t cap = h->body_cap ? h->body_cap : 4096;
+      while (cap < h->body_len + len + 1)
+         cap *= 2;
+      char *p = realloc(h->body, cap);
+      if (!p) {
+         net_error_set(err, NET_ERR_NOMEM, "out of memory");
+         return false;
+      }
+      h->body = p;
+      h->body_cap = cap;
+   }
+   memcpy(h->body + h->body_len, data, len);
+   h->body_len += len;
+   return true;
+}
+
+// Copies the head out of the read buffer so the response stays valid until
+// on_done, and NUL-terminates the reason phrase in the copy.
+static bool keep_head(http *h, const char *buf, size_t used,
+                      const http_head *hd, net_error *err) {
+   h->head = malloc(used + 1);
+   if (!h->head) {
+      net_error_set(err, NET_ERR_NOMEM, "out of memory");
+      return false;
+   }
+   memcpy(h->head, buf, used);
+   h->head[used] = '\0';
+   size_t reason = (size_t)(hd->reason - buf);
+   h->head[reason + hd->reason_len] = '\0'; // the CR ending the status line
+   h->res = (http_response){
+       .status = hd->status,
+       .version = hd->version,
+       .reason = h->head + reason,
+       .headers = h->head + (hd->headers - buf),
+       .headers_len = hd->headers_len,
+   };
+   return true;
 }
 
 /* The request */
@@ -104,7 +168,8 @@ static bool decode(http *h, http_body *b, const char *buf, size_t len,
          net_error_set(err, NET_ERR_PROTOCOL, "malformed chunked body");
          return false;
       }
-      emit_data(h, data, data_len);
+      if (!deliver(h, data, data_len, err))
+         return false;
       buf += used;
       len -= (size_t)used;
    }
@@ -122,15 +187,16 @@ static void request(http *h, net_error *err) {
    char head[8192];
    int n = http_build_request(head, sizeof(head), h->method, &h->url,
                               (const char *const *)h->headers, h->has_body,
-                              h->body_len);
+                              h->req_body_len);
    if (n < 0) {
       net_error_set(err, NET_ERR_PROTOCOL,
                     "request headers too large or invalid");
       return;
    }
    if (!net_conn_write_all(c, head, (size_t)n, idle_deadline(h)) ||
-       (h->body_len &&
-        !net_conn_write_all(c, h->body, h->body_len, idle_deadline(h)))) {
+       (h->req_body_len &&
+        !net_conn_write_all(c, h->req_body, h->req_body_len,
+                            idle_deadline(h)))) {
       conn_error(h, "sending the request", err);
       return;
    }
@@ -173,7 +239,13 @@ static void request(http *h, net_error *err) {
       len += (size_t)r;
    }
 
-   emit_response(h, &hd);
+   if (!keep_head(h, buf, used, &hd, err))
+      goto out;
+   emit_response(h);
+   if (!h->on_data && hd.body == HTTP_BODY_LENGTH && hd.length > h->max_body) {
+      too_large(h, err);
+      goto out;
+   }
    http_body b;
    http_body_init(&b, &hd);
    if (!decode(h, &b, buf + used, len - used, err))
@@ -201,6 +273,8 @@ out:
 
 static void http_destroy(http *h) {
    net_strv_free(h->headers);
+   free(h->req_body);
+   free(h->head);
    free(h->body);
    net_conn_free(h->conn);
    net_mutex_destroy(&h->lock);
@@ -220,7 +294,13 @@ static void http_run(void *arg) {
    net_mutex_unlock(&h->lock);
    net_conn_free(conn);
 
-   emit_done(h, err.code ? &err : NULL);
+   if (h->head && !h->on_data && !err.code) {
+      h->res.body = h->body ? h->body : "";
+      h->res.body_len = h->body_len;
+      if (h->body)
+         h->body[h->body_len] = '\0';
+   }
+   emit_done(h, h->head ? &h->res : NULL, err.code ? &err : NULL);
 
    net_mutex_lock(&h->lock);
    h->done = true;
@@ -255,6 +335,7 @@ http *http_start(const http_desc *desc, const http_request *req) {
    h->connect_timeout_ms = o.connect_timeout_ms > 0
                                ? o.connect_timeout_ms
                                : DEFAULT_CONNECT_TIMEOUT_MS;
+   h->max_body = o.max_body_size ? o.max_body_size : DEFAULT_MAX_BODY_SIZE;
    h->idle_timeout_ms = o.idle_timeout_ms == 0  ? DEFAULT_IDLE_TIMEOUT_MS
                         : o.idle_timeout_ms < 0 ? 0
                                                 : o.idle_timeout_ms;
@@ -265,10 +346,10 @@ http *http_start(const http_desc *desc, const http_request *req) {
    h->headers = net_strv_copy(r.headers, &ok);
    if (ok && r.body) {
       h->has_body = true;
-      h->body_len = r.body_len;
-      h->body = malloc(r.body_len ? r.body_len : 1);
-      if (h->body)
-         memcpy(h->body, r.body, r.body_len);
+      h->req_body_len = r.body_len;
+      h->req_body = malloc(r.body_len ? r.body_len : 1);
+      if (h->req_body)
+         memcpy(h->req_body, r.body, r.body_len);
       else
          ok = false;
    }
