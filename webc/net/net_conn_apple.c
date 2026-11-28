@@ -46,7 +46,7 @@ struct net_conn {
 };
 
 net_conn *net_conn_new(void) {
-   net_conn *c = calloc(1, sizeof(*c));
+   net_conn *c = NET_CALLOC(1, sizeof(*c));
    if (!c)
       return NULL;
    pthread_mutex_init(&c->lock, NULL);
@@ -188,7 +188,7 @@ static CFArrayRef pem_certificates(const char *pem) {
    size_t len;
    while (certs && net_pem_next(&pem, &der, &len)) {
       CFDataRef data = CFDataCreate(NULL, der, (CFIndex)len);
-      free(der);
+      NET_FREE(der);
       SecCertificateRef cert =
           data ? SecCertificateCreateWithData(NULL, data) : NULL;
       if (data)
@@ -328,7 +328,7 @@ static void issue_receive(net_conn *c) {
                size_t cap = c->in_cap ? c->in_cap : RECEIVE_MAX;
                while (cap < c->in_len + size)
                   cap *= 2;
-               uint8_t *p = cap > c->in_cap ? realloc(c->in, cap) : c->in;
+               uint8_t *p = cap > c->in_cap ? NET_REALLOC(c->in, cap) : c->in;
                if (!p) {
                   set_error(c, NULL, NET_ERR_NOMEM, "out of memory");
                   c->failed = true;
@@ -493,6 +493,6 @@ void net_conn_free(net_conn *c) {
       CFRelease(c->anchors);
    pthread_mutex_destroy(&c->lock);
    pthread_cond_destroy(&c->cond);
-   free(c->in);
-   free(c);
+   NET_FREE(c->in);
+   NET_FREE(c);
 }

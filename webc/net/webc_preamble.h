@@ -7,6 +7,10 @@
  *    #define WEBC_IMPLEMENTATION
  *    #include "webc.h"
  *
+ * Define NET_MALLOC, NET_REALLOC and NET_FREE there too for your own
+ * allocator, NET_MAX_PER_HOST for the per-host request limit (6) and
+ * NET_THREAD_STACK for the network threads' stack size (256 KiB).
+ *
  * Link with -framework Network -framework Security on Apple, ws2_32 secur32
  * crypt32 bcrypt on Windows, -lwebsocket.js with Emscripten (the browser's WebSocket and
  * fetch), and -ldl -lpthread elsewhere. Define NET_BACKEND_UNIX

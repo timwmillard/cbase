@@ -62,7 +62,7 @@ void http_emscripten_response(http *h, int status, const char *reason,
                               const char *headers, const char *url) {
    size_t ul = strlen(url) + 1, rl = strlen(reason) + 1,
           hl = strlen(headers) + 1;
-   h->head = malloc(ul + rl + hl);
+   h->head = NET_MALLOC(ul + rl + hl);
    if (!h->head) {
       h->failed = true;
       net_error_set(&h->err, NET_ERR_NOMEM, "out of memory");
@@ -102,7 +102,7 @@ int http_emscripten_data(http *h, const char *data, size_t len) {
       size_t cap = h->body_cap ? h->body_cap : 4096;
       while (cap < h->body_len + len + 1)
          cap *= 2;
-      char *p = realloc(h->body, cap);
+      char *p = NET_REALLOC(h->body, cap);
       if (!p) {
          h->failed = true;
          net_error_set(&h->err, NET_ERR_NOMEM, "out of memory");
@@ -273,11 +273,11 @@ http *http_start(const http_desc *desc, const http_request *req) {
    size_t hl = 1;
    for (int i = 0; req->headers && req->headers[i]; i++)
       hl += strlen(req->headers[i]) + 1;
-   char *headers = malloc(hl);
-   http *h = calloc(1, sizeof(*h));
+   char *headers = NET_MALLOC(hl);
+   http *h = NET_CALLOC(1, sizeof(*h));
    if (!headers || !h) {
-      free(headers);
-      free(h);
+      NET_FREE(headers);
+      NET_FREE(h);
       return NULL;
    }
    size_t n = 0;
@@ -299,7 +299,7 @@ http *http_start(const http_desc *desc, const http_request *req) {
                             req->body ? req->body_len : 0,
                             o.max_redirects < 0,
                             o.timeout_ms > 0 ? o.timeout_ms : 0);
-   free(headers);
+   NET_FREE(headers);
    return h;
 }
 
@@ -308,9 +308,9 @@ void http_free(http *h) {
       return;
    if (h->id)
       webc_fetch_abort(h->id);
-   free(h->head);
-   free(h->body);
-   free(h);
+   NET_FREE(h->head);
+   NET_FREE(h->body);
+   NET_FREE(h);
 }
 
 #endif

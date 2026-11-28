@@ -81,7 +81,7 @@ int net_url_parse(const char *url, net_url *u) {
       return -1;
 
    size_t len = strcspn(p, "#");
-   u->path = malloc(len + 2);
+   u->path = NET_MALLOC(len + 2);
    if (!u->path)
       return -1;
    size_t n = 0;
@@ -99,7 +99,7 @@ int net_url_parse(const char *url, net_url *u) {
 }
 
 void net_url_free(net_url *u) {
-   free(u->path);
+   NET_FREE(u->path);
    u->path = NULL;
 }
 
@@ -124,7 +124,7 @@ char *net_url_string(const net_url *u) {
    if (net_url_host_header(u, host, sizeof(host)) < 0)
       return NULL;
    size_t n = strlen(scheme_name(u)) + 3 + strlen(host) + strlen(u->path) + 1;
-   char *out = malloc(n);
+   char *out = NET_MALLOC(n);
    if (out)
       snprintf(out, n, "%s://%s%s", scheme_name(u), host, u->path);
    return out;
@@ -178,12 +178,12 @@ static int normalise(net_url *u) {
    size_t len = strlen(u->path);
    const char *q = strchr(u->path, '?');
    size_t only = q ? (size_t)(q - u->path) : len;
-   char *out = malloc(len + 2);
+   char *out = NET_MALLOC(len + 2);
    if (!out)
       return -1;
    size_t m = remove_dots(u->path, only, out);
    memcpy(out + m, u->path + only, len - only + 1);
-   free(u->path);
+   NET_FREE(u->path);
    u->path = out;
    return 0;
 }
@@ -211,7 +211,7 @@ int net_url_resolve(const net_url *base, const char *ref, size_t ref_len,
    if (has_scheme || (ref_len >= 2 && ref[0] == '/' && ref[1] == '/')) {
       const char *scheme = has_scheme ? "" : scheme_name(base);
       size_t sl = strlen(scheme);
-      char *joined = malloc(sl + 1 + ref_len + 1);
+      char *joined = NET_MALLOC(sl + 1 + ref_len + 1);
       if (!joined)
          return -1;
       snprintf(joined, sl + 2, "%s%s", scheme, has_scheme ? "" : ":");
@@ -219,7 +219,7 @@ int net_url_resolve(const net_url *base, const char *ref, size_t ref_len,
       memcpy(joined + n, ref, ref_len);
       joined[n + ref_len] = '\0';
       int rc = net_url_parse(joined, out);
-      free(joined);
+      NET_FREE(joined);
       if (rc != 0)
          return -1;
       if (out->scheme != base->scheme || normalise(out) != 0) {
@@ -235,7 +235,7 @@ int net_url_resolve(const net_url *base, const char *ref, size_t ref_len,
    const char *bq = strchr(base->path, '?');
    size_t base_len = strlen(base->path);
    size_t base_plen = bq ? (size_t)(bq - base->path) : base_len;
-   char *path = malloc(base_len + ref_len + 2);
+   char *path = NET_MALLOC(base_len + ref_len + 2);
    if (!path)
       return -1;
    size_t n;

@@ -127,7 +127,7 @@ static bool queue_frame(websocket *w, int op, const void *data, size_t len) {
       size_t cap = w->out_cap ? w->out_cap : 4096;
       while (cap < need)
          cap *= 2;
-      uint8_t *p = realloc(w->out, cap);
+      uint8_t *p = NET_REALLOC(w->out, cap);
       if (!p)
          return false;
       w->out = p;
@@ -158,7 +158,7 @@ static void ws_conn_error(websocket *w, const char *doing, net_error *err) {
 // NUL-terminated in the copy.
 static bool keep_answer(websocket *w, const char *resp,
                         const websocket_answer *an) {
-   w->answer = malloc(an->consumed + 1);
+   w->answer = NET_MALLOC(an->consumed + 1);
    if (!w->answer)
       return false;
    memcpy(w->answer, resp, an->consumed);
@@ -193,7 +193,7 @@ static bool handshake(websocket *w, int64_t deadline, net_error *err) {
       cap += strlen(w->headers[i]) + 2;
    for (size_t i = 0; w->protocols && w->protocols[i]; i++)
       cap += strlen(w->protocols[i]) + 2;
-   char *req = malloc(cap);
+   char *req = NET_MALLOC(cap);
    if (!req) {
       net_error_set(err, NET_ERR_NOMEM, "out of memory");
       return false;
@@ -202,12 +202,12 @@ static bool handshake(websocket *w, int64_t deadline, net_error *err) {
                                    (const char *const *)w->headers,
                                    (const char *const *)w->protocols);
    if (n < 0) {
-      free(req);
+      NET_FREE(req);
       net_error_set(err, NET_ERR_PROTOCOL, "invalid request header");
       return false;
    }
    bool sent = net_conn_write_all(w->conn, req, (size_t)n, deadline);
-   free(req);
+   NET_FREE(req);
    if (!sent) {
       ws_conn_error(w, "handshake", err);
       return false;
@@ -442,24 +442,24 @@ static void run_open(websocket *w, int *code, char *reason, net_error *err) {
       }
    }
 out:
-   free(o.buf);
+   NET_FREE(o.buf);
 }
 
 /* Lifetime */
 
 static void websocket_destroy(websocket *w) {
    net_url_free(&w->url);
-   free(w->url_str);
-   free((char *)w->tls.ca_pem);
+   NET_FREE(w->url_str);
+   NET_FREE((char *)w->tls.ca_pem);
    net_strv_free(w->headers);
    net_strv_free(w->protocols);
-   free(w->out);
-   free(w->answer);
+   NET_FREE(w->out);
+   NET_FREE(w->answer);
    websocket_reader_free(&w->reader);
    net_conn_free(w->conn);
    net_mutex_destroy(&w->lock);
    net_mutex_destroy(&w->cb_lock);
-   free(w);
+   NET_FREE(w);
 }
 
 static void websocket_run(void *arg) {
@@ -479,7 +479,7 @@ static void websocket_run(void *arg) {
       net_mutex_unlock(&w->lock);
       if (go) {
          emit_open(w);
-         free(w->answer);
+         NET_FREE(w->answer);
          w->answer = NULL;
          run_open(w, &code, reason, &err);
       }
@@ -515,16 +515,16 @@ websocket *websocket_start(const websocket_desc *desc,
       return NULL;
    websocket_desc o = desc ? *desc : (websocket_desc){0};
    websocket_request r = *req;
-   websocket *w = calloc(1, sizeof(*w));
+   websocket *w = NET_CALLOC(1, sizeof(*w));
    if (!w)
       return NULL;
    if (!r.url || net_url_parse(r.url, &w->url) != 0) {
-      free(w);
+      NET_FREE(w);
       return NULL;
    }
    if (w->url.scheme != NET_WS) {
       net_url_free(&w->url);
-      free(w);
+      NET_FREE(w);
       return NULL;
    }
    w->on_open = o.on_open;
@@ -551,7 +551,7 @@ websocket *websocket_start(const websocket_desc *desc,
    w->tls.insecure_skip_verify = o.tls.insecure_skip_verify;
    if (o.tls.ca_pem) {
       size_t n = strlen(o.tls.ca_pem) + 1;
-      char *ca = malloc(n);
+      char *ca = NET_MALLOC(n);
       if (ca)
          memcpy(ca, o.tls.ca_pem, n);
       w->tls.ca_pem = ca;

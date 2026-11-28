@@ -124,7 +124,7 @@ static bool deliver(http *h, const char *data, size_t len, net_error *err) {
       size_t cap = h->body_cap ? h->body_cap : 4096;
       while (cap < h->body_len + len + 1)
          cap *= 2;
-      char *p = realloc(h->body, cap);
+      char *p = NET_REALLOC(h->body, cap);
       if (!p) {
          net_error_set(err, NET_ERR_NOMEM, "out of memory");
          return false;
@@ -141,7 +141,7 @@ static bool deliver(http *h, const char *data, size_t len, net_error *err) {
 // on_done, and NUL-terminates the reason phrase in the copy.
 static bool keep_head(http *h, const char *buf, size_t used,
                       const http_head *hd, net_error *err) {
-   h->head = malloc(used + 1);
+   h->head = NET_MALLOC(used + 1);
    if (!h->head) {
       net_error_set(err, NET_ERR_NOMEM, "out of memory");
       return false;
@@ -263,15 +263,15 @@ static pool_host *pool_find(const char *host, int port, bool tls,
    char *ca_copy = NULL;
    if (ca) {
       size_t n = strlen(ca) + 1;
-      if (!(ca_copy = malloc(n)))
+      if (!(ca_copy = NET_MALLOC(n)))
          return NULL;
       memcpy(ca_copy, ca, n);
    }
    if (pool.n == pool.cap) {
       size_t cap = pool.cap ? pool.cap * 2 : 8;
-      pool_host *hs = realloc(pool.hosts, cap * sizeof(*hs));
+      pool_host *hs = NET_REALLOC(pool.hosts, cap * sizeof(*hs));
       if (!hs) {
-         free(ca_copy);
+         NET_FREE(ca_copy);
          return NULL;
       }
       pool.hosts = hs;
@@ -305,7 +305,7 @@ static size_t pool_expire(net_conn **out, size_t cap) {
          p->idle_since[k] = p->idle_since[p->n_idle];
       }
       if (p->active == 0 && p->n_idle == 0) {
-         free(p->ca_pem);
+         NET_FREE(p->ca_pem);
          pool.hosts[i] = pool.hosts[--pool.n];
       }
       else
@@ -429,7 +429,7 @@ static bool exchange(http *h, char *buf, size_t *len, size_t *used,
    size_t cap = strlen(h->url.path) + 1024;
    for (size_t i = 0; h->headers && h->headers[i]; i++)
       cap += strlen(h->headers[i]) + 2;
-   char *head = malloc(cap);
+   char *head = NET_MALLOC(cap);
    if (!head) {
       net_error_set(err, NET_ERR_NOMEM, "out of memory");
       return false;
@@ -438,7 +438,7 @@ static bool exchange(http *h, char *buf, size_t *len, size_t *used,
                               (const char *const *)h->headers, h->has_body,
                               h->req_body_len);
    if (n < 0) {
-      free(head);
+      NET_FREE(head);
       net_error_set(err, NET_ERR_PROTOCOL, "invalid request header");
       return false;
    }
@@ -446,7 +446,7 @@ static bool exchange(http *h, char *buf, size_t *len, size_t *used,
                (!h->req_body_len ||
                 net_conn_write_all(c, h->req_body, h->req_body_len,
                                    idle_deadline(h)));
-   free(head);
+   NET_FREE(head);
    if (!sent) {
       conn_error(h, "sending the request", err);
       return false;
@@ -517,7 +517,7 @@ static void drop_headers(http *h, const char *const *names) {
    size_t out = 0;
    for (size_t i = 0; h->headers[i]; i++) {
       if (header_named(h->headers[i], names))
-         free(h->headers[i]);
+         NET_FREE(h->headers[i]);
       else
          h->headers[out++] = h->headers[i];
    }
@@ -574,7 +574,7 @@ static bool follow(http *h, const http_head *hd, const char *loc,
           "content-type", "content-encoding", "content-language",
           "content-location", NULL};
       snprintf(h->method, sizeof(h->method), "GET");
-      free(h->req_body);
+      NET_FREE(h->req_body);
       h->req_body = NULL;
       h->req_body_len = 0;
       h->has_body = false;
@@ -630,7 +630,7 @@ static bool says_close(const http_head *hd) {
 }
 
 static void request(http *h, net_error *err) {
-   char *buf = malloc(HTTP_HEAD_MAX);
+   char *buf = NET_MALLOC(HTTP_HEAD_MAX);
    if (!buf) {
       net_error_set(err, NET_ERR_NOMEM, "out of memory");
       return;
@@ -706,7 +706,7 @@ static void request(http *h, net_error *err) {
    keep = b.done && !err->code && b.kind != HTTP_BODY_CLOSE &&
           hd.version == 11 && !says_close(&hd);
 out:
-   free(buf);
+   NET_FREE(buf);
    net_conn *kept = NULL;
    if (keep) {
       net_mutex_lock(&h->lock);
@@ -723,16 +723,16 @@ out:
 
 static void http_destroy(http *h) {
    net_url_free(&h->url);
-   free(h->url_str);
-   free((char *)h->tls.ca_pem);
+   NET_FREE(h->url_str);
+   NET_FREE((char *)h->tls.ca_pem);
    net_strv_free(h->headers);
-   free(h->req_body);
-   free(h->head);
-   free(h->body);
+   NET_FREE(h->req_body);
+   NET_FREE(h->head);
+   NET_FREE(h->body);
    net_conn_free(h->conn);
    net_mutex_destroy(&h->lock);
    net_mutex_destroy(&h->cb_lock);
-   free(h);
+   NET_FREE(h);
 }
 
 static void http_run(void *arg) {
@@ -768,19 +768,19 @@ http *http_start(const http_desc *desc, const http_request *req) {
       return NULL;
    http_desc o = desc ? *desc : (http_desc){0};
    http_request r = *req;
-   http *h = calloc(1, sizeof(*h));
+   http *h = NET_CALLOC(1, sizeof(*h));
    if (!h)
       return NULL;
    const char *method = r.method ? r.method : r.body ? "POST" : "GET";
    size_t method_len = strlen(method);
    if (!r.url || net_url_parse(r.url, &h->url) != 0) {
-      free(h);
+      NET_FREE(h);
       return NULL;
    }
    if (h->url.scheme != NET_HTTP || method_len == 0 ||
        method_len >= sizeof(h->method)) {
       net_url_free(&h->url);
-      free(h);
+      NET_FREE(h);
       return NULL;
    }
    for (size_t i = 0; i <= method_len; i++)
@@ -808,7 +808,7 @@ http *http_start(const http_desc *desc, const http_request *req) {
    h->tls.insecure_skip_verify = o.tls.insecure_skip_verify;
    if (o.tls.ca_pem) {
       size_t n = strlen(o.tls.ca_pem) + 1;
-      char *ca = malloc(n);
+      char *ca = NET_MALLOC(n);
       if (ca)
          memcpy(ca, o.tls.ca_pem, n);
       h->tls.ca_pem = ca;
@@ -818,7 +818,7 @@ http *http_start(const http_desc *desc, const http_request *req) {
    if (ok && r.body) {
       h->has_body = true;
       h->req_body_len = r.body_len;
-      h->req_body = malloc(r.body_len ? r.body_len : 1);
+      h->req_body = NET_MALLOC(r.body_len ? r.body_len : 1);
       if (h->req_body)
          memcpy(h->req_body, r.body, r.body_len);
       else

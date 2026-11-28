@@ -183,14 +183,14 @@ struct net_conn {
 };
 
 net_conn *net_conn_new(void) {
-   net_conn *c = calloc(1, sizeof(*c));
+   net_conn *c = NET_CALLOC(1, sizeof(*c));
    if (!c)
       return NULL;
    c->fd = -1;
    c->read_wants = POLLIN;
    c->write_wants = POLLOUT;
    if (pipe(c->wake) != 0) {
-      free(c);
+      NET_FREE(c);
       return NULL;
    }
    for (int i = 0; i < 2; i++) {
@@ -213,7 +213,7 @@ void net_conn_free(net_conn *c) {
       close(c->fd);
    close(c->wake[0]);
    close(c->wake[1]);
-   free(c);
+   NET_FREE(c);
 }
 
 const char *net_conn_error(const net_conn *c) {
@@ -411,7 +411,7 @@ static void dns_release(dns_job *j) {
    close(j->done[0]);
    close(j->done[1]);
    pthread_mutex_destroy(&j->lock);
-   free(j);
+   NET_FREE(j);
 }
 
 static const struct addrinfo dns_hints = {.ai_family = AF_UNSPEC,
@@ -445,9 +445,9 @@ static bool is_ip_literal(const char *host);
 static bool resolve(net_conn *c, const char *host, const char *port,
                     int64_t deadline, struct addrinfo **out) {
    int gai;
-   dns_job *j = is_ip_literal(host) ? NULL : calloc(1, sizeof(*j));
+   dns_job *j = is_ip_literal(host) ? NULL : NET_CALLOC(1, sizeof(*j));
    if (j && pipe(j->done) != 0) {
-      free(j);
+      NET_FREE(j);
       j = NULL;
    }
    if (j) {

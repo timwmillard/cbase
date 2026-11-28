@@ -7,6 +7,10 @@
  *    #define WEBC_IMPLEMENTATION
  *    #include "webc.h"
  *
+ * Define NET_MALLOC, NET_REALLOC and NET_FREE there too for your own
+ * allocator, NET_MAX_PER_HOST for the per-host request limit (6) and
+ * NET_THREAD_STACK for the network threads' stack size (256 KiB).
+ *
  * Link with -framework Network -framework Security on Apple, ws2_32 secur32
  * crypt32 bcrypt on Windows, -lwebsocket.js with Emscripten (the browser's WebSocket and
  * fetch), and -ldl -lpthread elsewhere. Define NET_BACKEND_UNIX
@@ -36,12 +40,12 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
 #include <stdint.h>
 #include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 #include <ctype.h>
 
 /* net.h — the public API of webc (the net library): an HTTP/1.1 client with
@@ -380,6 +384,26 @@ void event_source_free(event_source_parser *p);
 #define NET_INTERNAL
 #endif
 
+// The allocator. Define all of NET_MALLOC, NET_REALLOC and NET_FREE (with
+// WEBC_IMPLEMENTATION) to use your own; NET_FREE(NULL) must be a no-op.
+// Memory the OS or a library hands out (getaddrinfo, libssl) keeps its own.
+#ifndef NET_MALLOC
+#define NET_MALLOC(n)     malloc(n)
+#define NET_REALLOC(p, n) realloc(p, n)
+#define NET_FREE(p)       free(p)
+#define NET_CALLOC(n, s)  calloc(n, s)
+#else
+static inline void *net_calloc_(size_t n, size_t size) {
+   if (size && n > (size_t)-1 / size)
+      return NULL;
+   void *p = NET_MALLOC(n * size);
+   if (p)
+      memset(p, 0, n * size);
+   return p;
+}
+#define NET_CALLOC(n, s) net_calloc_(n, s)
+#endif
+
 #endif
 /* -- end net/net_internal.h -- */
 
@@ -507,13 +531,13 @@ void net_scond_broadcast(net_scond *c) {
 
 static DWORD WINAPI thread_main(LPVOID arg) {
    thread_start s = *(thread_start *)arg;
-   free(arg);
+   NET_FREE(arg);
    s.fn(s.arg);
    return 0;
 }
 
 bool net_thread_start(void (*fn)(void *), void *arg) {
-   thread_start *s = malloc(sizeof(*s));
+   thread_start *s = NET_MALLOC(sizeof(*s));
    if (!s)
       return false;
    s->fn = fn;
@@ -521,7 +545,7 @@ bool net_thread_start(void (*fn)(void *), void *arg) {
    HANDLE t = CreateThread(NULL, NET_THREAD_STACK, thread_main, s,
                            STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
    if (!t) {
-      free(s);
+      NET_FREE(s);
       return false;
    }
    CloseHandle(t);
@@ -588,7 +612,7 @@ void net_scond_broadcast(net_scond *c) {
 
 static void *thread_main(void *arg) {
    thread_start s = *(thread_start *)arg;
-   free(arg);
+   NET_FREE(arg);
    // Writes to a closed socket return EPIPE instead of killing the process.
    sigset_t sigpipe;
    sigemptyset(&sigpipe);
@@ -599,7 +623,7 @@ static void *thread_main(void *arg) {
 }
 
 bool net_thread_start(void (*fn)(void *), void *arg) {
-   thread_start *s = malloc(sizeof(*s));
+   thread_start *s = NET_MALLOC(sizeof(*s));
    if (!s)
       return false;
    s->fn = fn;
@@ -617,7 +641,7 @@ bool net_thread_start(void (*fn)(void *), void *arg) {
    int r = pthread_create(&t, &attr, thread_main, s);
    pthread_attr_destroy(&attr);
    if (r != 0) {
-      free(s);
+      NET_FREE(s);
       return false;
    }
    return true;
@@ -661,14 +685,14 @@ char **net_strv_copy(const char *const *list, bool *ok) {
    size_t n = 0;
    while (list[n])
       n++;
-   char **copy = calloc(n + 1, sizeof(*copy));
+   char **copy = NET_CALLOC(n + 1, sizeof(*copy));
    if (!copy) {
       *ok = false;
       return NULL;
    }
    for (size_t i = 0; i < n; i++) {
       size_t len = strlen(list[i]) + 1;
-      copy[i] = malloc(len);
+      copy[i] = NET_MALLOC(len);
       if (!copy[i]) {
          *ok = false; // the list ends here, so net_strv_free frees it all
          break;
@@ -680,8 +704,8 @@ char **net_strv_copy(const char *const *list, bool *ok) {
 
 void net_strv_free(char **list) {
    for (size_t i = 0; list && list[i]; i++)
-      free(list[i]);
-   free(list);
+      NET_FREE(list[i]);
+   NET_FREE(list);
 }
 
 void net_error_set(net_error *e, int code, const char *fmt, ...) {
@@ -814,7 +838,7 @@ int net_url_parse(const char *url, net_url *u) {
       return -1;
 
    size_t len = strcspn(p, "#");
-   u->path = malloc(len + 2);
+   u->path = NET_MALLOC(len + 2);
    if (!u->path)
       return -1;
    size_t n = 0;
@@ -832,7 +856,7 @@ int net_url_parse(const char *url, net_url *u) {
 }
 
 void net_url_free(net_url *u) {
-   free(u->path);
+   NET_FREE(u->path);
    u->path = NULL;
 }
 
@@ -857,7 +881,7 @@ char *net_url_string(const net_url *u) {
    if (net_url_host_header(u, host, sizeof(host)) < 0)
       return NULL;
    size_t n = strlen(scheme_name(u)) + 3 + strlen(host) + strlen(u->path) + 1;
-   char *out = malloc(n);
+   char *out = NET_MALLOC(n);
    if (out)
       snprintf(out, n, "%s://%s%s", scheme_name(u), host, u->path);
    return out;
@@ -911,12 +935,12 @@ static int normalise(net_url *u) {
    size_t len = strlen(u->path);
    const char *q = strchr(u->path, '?');
    size_t only = q ? (size_t)(q - u->path) : len;
-   char *out = malloc(len + 2);
+   char *out = NET_MALLOC(len + 2);
    if (!out)
       return -1;
    size_t m = remove_dots(u->path, only, out);
    memcpy(out + m, u->path + only, len - only + 1);
-   free(u->path);
+   NET_FREE(u->path);
    u->path = out;
    return 0;
 }
@@ -944,7 +968,7 @@ int net_url_resolve(const net_url *base, const char *ref, size_t ref_len,
    if (has_scheme || (ref_len >= 2 && ref[0] == '/' && ref[1] == '/')) {
       const char *scheme = has_scheme ? "" : scheme_name(base);
       size_t sl = strlen(scheme);
-      char *joined = malloc(sl + 1 + ref_len + 1);
+      char *joined = NET_MALLOC(sl + 1 + ref_len + 1);
       if (!joined)
          return -1;
       snprintf(joined, sl + 2, "%s%s", scheme, has_scheme ? "" : ":");
@@ -952,7 +976,7 @@ int net_url_resolve(const net_url *base, const char *ref, size_t ref_len,
       memcpy(joined + n, ref, ref_len);
       joined[n + ref_len] = '\0';
       int rc = net_url_parse(joined, out);
-      free(joined);
+      NET_FREE(joined);
       if (rc != 0)
          return -1;
       if (out->scheme != base->scheme || normalise(out) != 0) {
@@ -968,7 +992,7 @@ int net_url_resolve(const net_url *base, const char *ref, size_t ref_len,
    const char *bq = strchr(base->path, '?');
    size_t base_len = strlen(base->path);
    size_t base_plen = bq ? (size_t)(bq - base->path) : base_len;
-   char *path = malloc(base_len + ref_len + 2);
+   char *path = NET_MALLOC(base_len + ref_len + 2);
    if (!path)
       return -1;
    size_t n;
@@ -1174,7 +1198,7 @@ struct net_conn {
 };
 
 net_conn *net_conn_new(void) {
-   net_conn *c = calloc(1, sizeof(*c));
+   net_conn *c = NET_CALLOC(1, sizeof(*c));
    if (!c)
       return NULL;
    pthread_mutex_init(&c->lock, NULL);
@@ -1316,7 +1340,7 @@ static CFArrayRef pem_certificates(const char *pem) {
    size_t len;
    while (certs && net_pem_next(&pem, &der, &len)) {
       CFDataRef data = CFDataCreate(NULL, der, (CFIndex)len);
-      free(der);
+      NET_FREE(der);
       SecCertificateRef cert =
           data ? SecCertificateCreateWithData(NULL, data) : NULL;
       if (data)
@@ -1456,7 +1480,7 @@ static void issue_receive(net_conn *c) {
                size_t cap = c->in_cap ? c->in_cap : RECEIVE_MAX;
                while (cap < c->in_len + size)
                   cap *= 2;
-               uint8_t *p = cap > c->in_cap ? realloc(c->in, cap) : c->in;
+               uint8_t *p = cap > c->in_cap ? NET_REALLOC(c->in, cap) : c->in;
                if (!p) {
                   set_error(c, NULL, NET_ERR_NOMEM, "out of memory");
                   c->failed = true;
@@ -1621,8 +1645,8 @@ void net_conn_free(net_conn *c) {
       CFRelease(c->anchors);
    pthread_mutex_destroy(&c->lock);
    pthread_cond_destroy(&c->cond);
-   free(c->in);
-   free(c);
+   NET_FREE(c->in);
+   NET_FREE(c);
 }
 /* -- end net/net_conn_apple.c -- */
 #elif defined(_WIN32)
@@ -1730,13 +1754,13 @@ static void tls_error(net_conn *c, SECURITY_STATUS st) {
 /* Lifetime */
 
 net_conn *net_conn_new(void) {
-   net_conn *c = calloc(1, sizeof(*c));
+   net_conn *c = NET_CALLOC(1, sizeof(*c));
    if (!c)
       return NULL;
    c->sock = c->wake = INVALID_SOCKET;
    WSADATA wsa;
    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
-      free(c);
+      NET_FREE(c);
       return NULL;
    }
    c->wsa = true;
@@ -1769,9 +1793,9 @@ void net_conn_free(net_conn *c) {
       closesocket(c->wake);
    if (c->wsa)
       WSACleanup();
-   free(c->in);
-   free(c->out);
-   free(c);
+   NET_FREE(c->in);
+   NET_FREE(c->out);
+   NET_FREE(c);
 }
 
 const char *net_conn_error(const net_conn *c) {
@@ -1827,7 +1851,7 @@ static bool flush_out(net_conn *c) {
 static bool conn_reserve(char **buf, size_t *cap, size_t need) {
    if (need <= *cap)
       return true;
-   char *p = realloc(*buf, need);
+   char *p = NET_REALLOC(*buf, need);
    if (!p)
       return false;
    *buf = p;
@@ -2106,7 +2130,7 @@ static bool verify_server(net_conn *c, const char *host, const char *pem) {
                                               CERT_STORE_ADD_USE_EXISTING,
                                               NULL))
             n++;
-         free(der);
+         NET_FREE(der);
       }
       if (n)
          err = chain_error(server, roots, whost);
@@ -2340,7 +2364,7 @@ static void dns_release(dns_job *j) {
       freeaddrinfo(j->list);
    closesocket(j->done);
    net_mutex_destroy(&j->lock);
-   free(j);
+   NET_FREE(j);
    WSACleanup();
 }
 
@@ -2369,7 +2393,7 @@ static dns_job *dns_start(const char *host, const char *port) {
    WSADATA wsa;
    if (is_ip_literal(host) || WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
       return NULL;
-   dns_job *j = calloc(1, sizeof(*j));
+   dns_job *j = NET_CALLOC(1, sizeof(*j));
    if (!j) {
       WSACleanup();
       return NULL;
@@ -2714,14 +2738,14 @@ struct net_conn {
 };
 
 net_conn *net_conn_new(void) {
-   net_conn *c = calloc(1, sizeof(*c));
+   net_conn *c = NET_CALLOC(1, sizeof(*c));
    if (!c)
       return NULL;
    c->fd = -1;
    c->read_wants = POLLIN;
    c->write_wants = POLLOUT;
    if (pipe(c->wake) != 0) {
-      free(c);
+      NET_FREE(c);
       return NULL;
    }
    for (int i = 0; i < 2; i++) {
@@ -2744,7 +2768,7 @@ void net_conn_free(net_conn *c) {
       close(c->fd);
    close(c->wake[0]);
    close(c->wake[1]);
-   free(c);
+   NET_FREE(c);
 }
 
 const char *net_conn_error(const net_conn *c) {
@@ -2942,7 +2966,7 @@ static void dns_release(dns_job *j) {
    close(j->done[0]);
    close(j->done[1]);
    pthread_mutex_destroy(&j->lock);
-   free(j);
+   NET_FREE(j);
 }
 
 static const struct addrinfo dns_hints = {.ai_family = AF_UNSPEC,
@@ -2976,9 +3000,9 @@ static bool is_ip_literal(const char *host);
 static bool resolve(net_conn *c, const char *host, const char *port,
                     int64_t deadline, struct addrinfo **out) {
    int gai;
-   dns_job *j = is_ip_literal(host) ? NULL : calloc(1, sizeof(*j));
+   dns_job *j = is_ip_literal(host) ? NULL : NET_CALLOC(1, sizeof(*j));
    if (j && pipe(j->done) != 0) {
-      free(j);
+      NET_FREE(j);
       j = NULL;
    }
    if (j) {
@@ -3319,7 +3343,7 @@ bool net_pem_next(const char **pem, unsigned char **der, size_t *len) {
       return false;
    b += sizeof(begin) - 1;
    *pem = e + sizeof(end) - 1;
-   unsigned char *out = malloc((size_t)(e - b) / 4 * 3 + 3);
+   unsigned char *out = NET_MALLOC((size_t)(e - b) / 4 * 3 + 3);
    if (!out)
       return false;
    size_t n = 0;
@@ -3897,8 +3921,8 @@ void websocket_reader_init(websocket_reader *r, bool server,
 }
 
 void websocket_reader_free(websocket_reader *r) {
-   free(r->in);
-   free(r->msg);
+   NET_FREE(r->in);
+   NET_FREE(r->msg);
    memset(r, 0, sizeof(*r));
 }
 
@@ -3908,7 +3932,7 @@ static bool grow(uint8_t **buf, size_t *cap, size_t need) {
    size_t n = *cap ? *cap : 4096;
    while (n < need)
       n *= 2;
-   uint8_t *p = realloc(*buf, n);
+   uint8_t *p = NET_REALLOC(*buf, n);
    if (!p)
       return false;
    *buf = p;
@@ -4186,7 +4210,7 @@ static bool queue_frame(websocket *w, int op, const void *data, size_t len) {
       size_t cap = w->out_cap ? w->out_cap : 4096;
       while (cap < need)
          cap *= 2;
-      uint8_t *p = realloc(w->out, cap);
+      uint8_t *p = NET_REALLOC(w->out, cap);
       if (!p)
          return false;
       w->out = p;
@@ -4217,7 +4241,7 @@ static void ws_conn_error(websocket *w, const char *doing, net_error *err) {
 // NUL-terminated in the copy.
 static bool keep_answer(websocket *w, const char *resp,
                         const websocket_answer *an) {
-   w->answer = malloc(an->consumed + 1);
+   w->answer = NET_MALLOC(an->consumed + 1);
    if (!w->answer)
       return false;
    memcpy(w->answer, resp, an->consumed);
@@ -4252,7 +4276,7 @@ static bool handshake(websocket *w, int64_t deadline, net_error *err) {
       cap += strlen(w->headers[i]) + 2;
    for (size_t i = 0; w->protocols && w->protocols[i]; i++)
       cap += strlen(w->protocols[i]) + 2;
-   char *req = malloc(cap);
+   char *req = NET_MALLOC(cap);
    if (!req) {
       net_error_set(err, NET_ERR_NOMEM, "out of memory");
       return false;
@@ -4261,12 +4285,12 @@ static bool handshake(websocket *w, int64_t deadline, net_error *err) {
                                    (const char *const *)w->headers,
                                    (const char *const *)w->protocols);
    if (n < 0) {
-      free(req);
+      NET_FREE(req);
       net_error_set(err, NET_ERR_PROTOCOL, "invalid request header");
       return false;
    }
    bool sent = net_conn_write_all(w->conn, req, (size_t)n, deadline);
-   free(req);
+   NET_FREE(req);
    if (!sent) {
       ws_conn_error(w, "handshake", err);
       return false;
@@ -4501,24 +4525,24 @@ static void run_open(websocket *w, int *code, char *reason, net_error *err) {
       }
    }
 out:
-   free(o.buf);
+   NET_FREE(o.buf);
 }
 
 /* Lifetime */
 
 static void websocket_destroy(websocket *w) {
    net_url_free(&w->url);
-   free(w->url_str);
-   free((char *)w->tls.ca_pem);
+   NET_FREE(w->url_str);
+   NET_FREE((char *)w->tls.ca_pem);
    net_strv_free(w->headers);
    net_strv_free(w->protocols);
-   free(w->out);
-   free(w->answer);
+   NET_FREE(w->out);
+   NET_FREE(w->answer);
    websocket_reader_free(&w->reader);
    net_conn_free(w->conn);
    net_mutex_destroy(&w->lock);
    net_mutex_destroy(&w->cb_lock);
-   free(w);
+   NET_FREE(w);
 }
 
 static void websocket_run(void *arg) {
@@ -4538,7 +4562,7 @@ static void websocket_run(void *arg) {
       net_mutex_unlock(&w->lock);
       if (go) {
          emit_open(w);
-         free(w->answer);
+         NET_FREE(w->answer);
          w->answer = NULL;
          run_open(w, &code, reason, &err);
       }
@@ -4574,16 +4598,16 @@ websocket *websocket_start(const websocket_desc *desc,
       return NULL;
    websocket_desc o = desc ? *desc : (websocket_desc){0};
    websocket_request r = *req;
-   websocket *w = calloc(1, sizeof(*w));
+   websocket *w = NET_CALLOC(1, sizeof(*w));
    if (!w)
       return NULL;
    if (!r.url || net_url_parse(r.url, &w->url) != 0) {
-      free(w);
+      NET_FREE(w);
       return NULL;
    }
    if (w->url.scheme != NET_WS) {
       net_url_free(&w->url);
-      free(w);
+      NET_FREE(w);
       return NULL;
    }
    w->on_open = o.on_open;
@@ -4610,7 +4634,7 @@ websocket *websocket_start(const websocket_desc *desc,
    w->tls.insecure_skip_verify = o.tls.insecure_skip_verify;
    if (o.tls.ca_pem) {
       size_t n = strlen(o.tls.ca_pem) + 1;
-      char *ca = malloc(n);
+      char *ca = NET_MALLOC(n);
       if (ca)
          memcpy(ca, o.tls.ca_pem, n);
       w->tls.ca_pem = ca;
@@ -4852,13 +4876,13 @@ websocket *websocket_start(const websocket_desc *desc,
    char *url = ws ? net_url_string(&u) : NULL;
    net_url_free(&u);
    websocket_desc o = desc ? *desc : (websocket_desc){0};
-   websocket *w = calloc(1, sizeof(*w));
-   char *protocols = malloc(4096);
+   websocket *w = NET_CALLOC(1, sizeof(*w));
+   char *protocols = NET_MALLOC(4096);
    if (!url || !w || !protocols ||
        !join_protocols(req->protocols, protocols, 4096)) {
-      free(url);
-      free(w);
-      free(protocols);
+      NET_FREE(url);
+      NET_FREE(w);
+      NET_FREE(protocols);
       return NULL;
    }
    w->url = url;
@@ -4874,10 +4898,10 @@ websocket *websocket_start(const websocket_desc *desc,
    attrs.protocols = protocols[0] ? protocols : NULL;
    attrs.createOnMainThread = true;
    w->ws = emscripten_websocket_new(&attrs);
-   free(protocols);
+   NET_FREE(protocols);
    if (w->ws <= 0) {
-      free(w->url);
-      free(w);
+      NET_FREE(w->url);
+      NET_FREE(w);
       return NULL;
    }
    emscripten_websocket_set_onopen_callback(w->ws, w, on_open);
@@ -4911,13 +4935,13 @@ bool websocket_send_text(websocket *w, const char *data, size_t len) {
    if (!can_send(w, len))
       return false;
    // send_utf8_text wants a C string; messages are not NUL-terminated.
-   char *text = malloc(len + 1);
+   char *text = NET_MALLOC(len + 1);
    if (!text)
       return false;
    memcpy(text, data, len);
    text[len] = '\0';
    EMSCRIPTEN_RESULT r = emscripten_websocket_send_utf8_text(w->ws, text);
-   free(text);
+   NET_FREE(text);
    return r == EMSCRIPTEN_RESULT_SUCCESS;
 }
 
@@ -4950,8 +4974,8 @@ void websocket_free(websocket *w) {
    if (!w->closed)
       emscripten_websocket_close(w->ws, 1000, "");
    emscripten_websocket_delete(w->ws);
-   free(w->url);
-   free(w);
+   NET_FREE(w->url);
+   NET_FREE(w);
 }
 
 #endif
@@ -5364,7 +5388,7 @@ static bool deliver(http *h, const char *data, size_t len, net_error *err) {
       size_t cap = h->body_cap ? h->body_cap : 4096;
       while (cap < h->body_len + len + 1)
          cap *= 2;
-      char *p = realloc(h->body, cap);
+      char *p = NET_REALLOC(h->body, cap);
       if (!p) {
          net_error_set(err, NET_ERR_NOMEM, "out of memory");
          return false;
@@ -5381,7 +5405,7 @@ static bool deliver(http *h, const char *data, size_t len, net_error *err) {
 // on_done, and NUL-terminates the reason phrase in the copy.
 static bool keep_head(http *h, const char *buf, size_t used,
                       const http_head *hd, net_error *err) {
-   h->head = malloc(used + 1);
+   h->head = NET_MALLOC(used + 1);
    if (!h->head) {
       net_error_set(err, NET_ERR_NOMEM, "out of memory");
       return false;
@@ -5503,15 +5527,15 @@ static pool_host *pool_find(const char *host, int port, bool tls,
    char *ca_copy = NULL;
    if (ca) {
       size_t n = strlen(ca) + 1;
-      if (!(ca_copy = malloc(n)))
+      if (!(ca_copy = NET_MALLOC(n)))
          return NULL;
       memcpy(ca_copy, ca, n);
    }
    if (pool.n == pool.cap) {
       size_t cap = pool.cap ? pool.cap * 2 : 8;
-      pool_host *hs = realloc(pool.hosts, cap * sizeof(*hs));
+      pool_host *hs = NET_REALLOC(pool.hosts, cap * sizeof(*hs));
       if (!hs) {
-         free(ca_copy);
+         NET_FREE(ca_copy);
          return NULL;
       }
       pool.hosts = hs;
@@ -5545,7 +5569,7 @@ static size_t pool_expire(net_conn **out, size_t cap) {
          p->idle_since[k] = p->idle_since[p->n_idle];
       }
       if (p->active == 0 && p->n_idle == 0) {
-         free(p->ca_pem);
+         NET_FREE(p->ca_pem);
          pool.hosts[i] = pool.hosts[--pool.n];
       }
       else
@@ -5669,7 +5693,7 @@ static bool exchange(http *h, char *buf, size_t *len, size_t *used,
    size_t cap = strlen(h->url.path) + 1024;
    for (size_t i = 0; h->headers && h->headers[i]; i++)
       cap += strlen(h->headers[i]) + 2;
-   char *head = malloc(cap);
+   char *head = NET_MALLOC(cap);
    if (!head) {
       net_error_set(err, NET_ERR_NOMEM, "out of memory");
       return false;
@@ -5678,7 +5702,7 @@ static bool exchange(http *h, char *buf, size_t *len, size_t *used,
                               (const char *const *)h->headers, h->has_body,
                               h->req_body_len);
    if (n < 0) {
-      free(head);
+      NET_FREE(head);
       net_error_set(err, NET_ERR_PROTOCOL, "invalid request header");
       return false;
    }
@@ -5686,7 +5710,7 @@ static bool exchange(http *h, char *buf, size_t *len, size_t *used,
                (!h->req_body_len ||
                 net_conn_write_all(c, h->req_body, h->req_body_len,
                                    idle_deadline(h)));
-   free(head);
+   NET_FREE(head);
    if (!sent) {
       conn_error(h, "sending the request", err);
       return false;
@@ -5757,7 +5781,7 @@ static void drop_headers(http *h, const char *const *names) {
    size_t out = 0;
    for (size_t i = 0; h->headers[i]; i++) {
       if (header_named(h->headers[i], names))
-         free(h->headers[i]);
+         NET_FREE(h->headers[i]);
       else
          h->headers[out++] = h->headers[i];
    }
@@ -5814,7 +5838,7 @@ static bool follow(http *h, const http_head *hd, const char *loc,
           "content-type", "content-encoding", "content-language",
           "content-location", NULL};
       snprintf(h->method, sizeof(h->method), "GET");
-      free(h->req_body);
+      NET_FREE(h->req_body);
       h->req_body = NULL;
       h->req_body_len = 0;
       h->has_body = false;
@@ -5870,7 +5894,7 @@ static bool says_close(const http_head *hd) {
 }
 
 static void request(http *h, net_error *err) {
-   char *buf = malloc(HTTP_HEAD_MAX);
+   char *buf = NET_MALLOC(HTTP_HEAD_MAX);
    if (!buf) {
       net_error_set(err, NET_ERR_NOMEM, "out of memory");
       return;
@@ -5946,7 +5970,7 @@ static void request(http *h, net_error *err) {
    keep = b.done && !err->code && b.kind != HTTP_BODY_CLOSE &&
           hd.version == 11 && !says_close(&hd);
 out:
-   free(buf);
+   NET_FREE(buf);
    net_conn *kept = NULL;
    if (keep) {
       net_mutex_lock(&h->lock);
@@ -5963,16 +5987,16 @@ out:
 
 static void http_destroy(http *h) {
    net_url_free(&h->url);
-   free(h->url_str);
-   free((char *)h->tls.ca_pem);
+   NET_FREE(h->url_str);
+   NET_FREE((char *)h->tls.ca_pem);
    net_strv_free(h->headers);
-   free(h->req_body);
-   free(h->head);
-   free(h->body);
+   NET_FREE(h->req_body);
+   NET_FREE(h->head);
+   NET_FREE(h->body);
    net_conn_free(h->conn);
    net_mutex_destroy(&h->lock);
    net_mutex_destroy(&h->cb_lock);
-   free(h);
+   NET_FREE(h);
 }
 
 static void http_run(void *arg) {
@@ -6008,19 +6032,19 @@ http *http_start(const http_desc *desc, const http_request *req) {
       return NULL;
    http_desc o = desc ? *desc : (http_desc){0};
    http_request r = *req;
-   http *h = calloc(1, sizeof(*h));
+   http *h = NET_CALLOC(1, sizeof(*h));
    if (!h)
       return NULL;
    const char *method = r.method ? r.method : r.body ? "POST" : "GET";
    size_t method_len = strlen(method);
    if (!r.url || net_url_parse(r.url, &h->url) != 0) {
-      free(h);
+      NET_FREE(h);
       return NULL;
    }
    if (h->url.scheme != NET_HTTP || method_len == 0 ||
        method_len >= sizeof(h->method)) {
       net_url_free(&h->url);
-      free(h);
+      NET_FREE(h);
       return NULL;
    }
    for (size_t i = 0; i <= method_len; i++)
@@ -6048,7 +6072,7 @@ http *http_start(const http_desc *desc, const http_request *req) {
    h->tls.insecure_skip_verify = o.tls.insecure_skip_verify;
    if (o.tls.ca_pem) {
       size_t n = strlen(o.tls.ca_pem) + 1;
-      char *ca = malloc(n);
+      char *ca = NET_MALLOC(n);
       if (ca)
          memcpy(ca, o.tls.ca_pem, n);
       h->tls.ca_pem = ca;
@@ -6058,7 +6082,7 @@ http *http_start(const http_desc *desc, const http_request *req) {
    if (ok && r.body) {
       h->has_body = true;
       h->req_body_len = r.body_len;
-      h->req_body = malloc(r.body_len ? r.body_len : 1);
+      h->req_body = NET_MALLOC(r.body_len ? r.body_len : 1);
       if (h->req_body)
          memcpy(h->req_body, r.body, r.body_len);
       else
@@ -6157,7 +6181,7 @@ void http_emscripten_response(http *h, int status, const char *reason,
                               const char *headers, const char *url) {
    size_t ul = strlen(url) + 1, rl = strlen(reason) + 1,
           hl = strlen(headers) + 1;
-   h->head = malloc(ul + rl + hl);
+   h->head = NET_MALLOC(ul + rl + hl);
    if (!h->head) {
       h->failed = true;
       net_error_set(&h->err, NET_ERR_NOMEM, "out of memory");
@@ -6197,7 +6221,7 @@ int http_emscripten_data(http *h, const char *data, size_t len) {
       size_t cap = h->body_cap ? h->body_cap : 4096;
       while (cap < h->body_len + len + 1)
          cap *= 2;
-      char *p = realloc(h->body, cap);
+      char *p = NET_REALLOC(h->body, cap);
       if (!p) {
          h->failed = true;
          net_error_set(&h->err, NET_ERR_NOMEM, "out of memory");
@@ -6368,11 +6392,11 @@ http *http_start(const http_desc *desc, const http_request *req) {
    size_t hl = 1;
    for (int i = 0; req->headers && req->headers[i]; i++)
       hl += strlen(req->headers[i]) + 1;
-   char *headers = malloc(hl);
-   http *h = calloc(1, sizeof(*h));
+   char *headers = NET_MALLOC(hl);
+   http *h = NET_CALLOC(1, sizeof(*h));
    if (!headers || !h) {
-      free(headers);
-      free(h);
+      NET_FREE(headers);
+      NET_FREE(h);
       return NULL;
    }
    size_t n = 0;
@@ -6394,7 +6418,7 @@ http *http_start(const http_desc *desc, const http_request *req) {
                             req->body ? req->body_len : 0,
                             o.max_redirects < 0,
                             o.timeout_ms > 0 ? o.timeout_ms : 0);
-   free(headers);
+   NET_FREE(headers);
    return h;
 }
 
@@ -6403,9 +6427,9 @@ void http_free(http *h) {
       return;
    if (h->id)
       webc_fetch_abort(h->id);
-   free(h->head);
-   free(h->body);
-   free(h);
+   NET_FREE(h->head);
+   NET_FREE(h->body);
+   NET_FREE(h);
 }
 
 #endif
@@ -6425,9 +6449,9 @@ void event_source_init(event_source_parser *p, const event_source_desc *desc) {
 }
 
 void event_source_free(event_source_parser *p) {
-   free(p->line);
-   free(p->data);
-   free(p->id_buf);
+   NET_FREE(p->line);
+   NET_FREE(p->data);
+   NET_FREE(p->id_buf);
    memset(p, 0, sizeof(*p));
 }
 
@@ -6437,7 +6461,7 @@ static bool event_source_reserve(char **buf, size_t *cap, size_t need) {
    size_t n = *cap ? *cap : 256;
    while (n < need)
       n *= 2;
-   char *b = realloc(*buf, n);
+   char *b = NET_REALLOC(*buf, n);
    if (!b)
       return false;
    *buf = b;

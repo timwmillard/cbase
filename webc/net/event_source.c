@@ -1,4 +1,5 @@
 #include "net.h"
+#include "net_internal.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,9 +18,9 @@ void event_source_init(event_source_parser *p, const event_source_desc *desc) {
 }
 
 void event_source_free(event_source_parser *p) {
-   free(p->line);
-   free(p->data);
-   free(p->id_buf);
+   NET_FREE(p->line);
+   NET_FREE(p->data);
+   NET_FREE(p->id_buf);
    memset(p, 0, sizeof(*p));
 }
 
@@ -29,7 +30,7 @@ static bool event_source_reserve(char **buf, size_t *cap, size_t need) {
    size_t n = *cap ? *cap : 256;
    while (n < need)
       n *= 2;
-   char *b = realloc(*buf, n);
+   char *b = NET_REALLOC(*buf, n);
    if (!b)
       return false;
    *buf = b;

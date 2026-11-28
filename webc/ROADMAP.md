@@ -304,8 +304,9 @@ A `.tls` sub-struct shared by `http_desc` and `websocket_desc`:
 
 ## 6. Library-wide
 
-- [ ] Allocator macros for the single header (`NET_MALLOC` / `NET_REALLOC`
-      / `NET_FREE`).
+- [x] Allocator macros for the single header (`NET_MALLOC` / `NET_REALLOC`
+      / `NET_FREE`). (`net_internal.h`; `webc_alloc_test` checks they see
+      every allocation.)
 - [x] Set a modest network-thread stack size instead of the platform
       default (one thread per request). 256 KiB (`NET_THREAD_STACK`);
       the tests, TLS included, pass under ASan and TSan with it.

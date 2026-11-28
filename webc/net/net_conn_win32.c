@@ -104,13 +104,13 @@ static void tls_error(net_conn *c, SECURITY_STATUS st) {
 /* Lifetime */
 
 net_conn *net_conn_new(void) {
-   net_conn *c = calloc(1, sizeof(*c));
+   net_conn *c = NET_CALLOC(1, sizeof(*c));
    if (!c)
       return NULL;
    c->sock = c->wake = INVALID_SOCKET;
    WSADATA wsa;
    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
-      free(c);
+      NET_FREE(c);
       return NULL;
    }
    c->wsa = true;
@@ -143,9 +143,9 @@ void net_conn_free(net_conn *c) {
       closesocket(c->wake);
    if (c->wsa)
       WSACleanup();
-   free(c->in);
-   free(c->out);
-   free(c);
+   NET_FREE(c->in);
+   NET_FREE(c->out);
+   NET_FREE(c);
 }
 
 const char *net_conn_error(const net_conn *c) {
@@ -201,7 +201,7 @@ static bool flush_out(net_conn *c) {
 static bool conn_reserve(char **buf, size_t *cap, size_t need) {
    if (need <= *cap)
       return true;
-   char *p = realloc(*buf, need);
+   char *p = NET_REALLOC(*buf, need);
    if (!p)
       return false;
    *buf = p;
@@ -480,7 +480,7 @@ static bool verify_server(net_conn *c, const char *host, const char *pem) {
                                               CERT_STORE_ADD_USE_EXISTING,
                                               NULL))
             n++;
-         free(der);
+         NET_FREE(der);
       }
       if (n)
          err = chain_error(server, roots, whost);
@@ -714,7 +714,7 @@ static void dns_release(dns_job *j) {
       freeaddrinfo(j->list);
    closesocket(j->done);
    net_mutex_destroy(&j->lock);
-   free(j);
+   NET_FREE(j);
    WSACleanup();
 }
 
@@ -743,7 +743,7 @@ static dns_job *dns_start(const char *host, const char *port) {
    WSADATA wsa;
    if (is_ip_literal(host) || WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
       return NULL;
-   dns_job *j = calloc(1, sizeof(*j));
+   dns_job *j = NET_CALLOC(1, sizeof(*j));
    if (!j) {
       WSACleanup();
       return NULL;

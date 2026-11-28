@@ -15,4 +15,26 @@
 #define NET_INTERNAL
 #endif
 
+// The allocator. Define all of NET_MALLOC, NET_REALLOC and NET_FREE (with
+// WEBC_IMPLEMENTATION) to use your own; NET_FREE(NULL) must be a no-op.
+// Memory the OS or a library hands out (getaddrinfo, libssl) keeps its own.
+#include <stdlib.h>
+#include <string.h>
+#ifndef NET_MALLOC
+#define NET_MALLOC(n)     malloc(n)
+#define NET_REALLOC(p, n) realloc(p, n)
+#define NET_FREE(p)       free(p)
+#define NET_CALLOC(n, s)  calloc(n, s)
+#else
+static inline void *net_calloc_(size_t n, size_t size) {
+   if (size && n > (size_t)-1 / size)
+      return NULL;
+   void *p = NET_MALLOC(n * size);
+   if (p)
+      memset(p, 0, n * size);
+   return p;
+}
+#define NET_CALLOC(n, s) net_calloc_(n, s)
+#endif
+
 #endif

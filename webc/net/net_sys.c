@@ -72,13 +72,13 @@ void net_scond_broadcast(net_scond *c) {
 
 static DWORD WINAPI thread_main(LPVOID arg) {
    thread_start s = *(thread_start *)arg;
-   free(arg);
+   NET_FREE(arg);
    s.fn(s.arg);
    return 0;
 }
 
 bool net_thread_start(void (*fn)(void *), void *arg) {
-   thread_start *s = malloc(sizeof(*s));
+   thread_start *s = NET_MALLOC(sizeof(*s));
    if (!s)
       return false;
    s->fn = fn;
@@ -86,7 +86,7 @@ bool net_thread_start(void (*fn)(void *), void *arg) {
    HANDLE t = CreateThread(NULL, NET_THREAD_STACK, thread_main, s,
                            STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
    if (!t) {
-      free(s);
+      NET_FREE(s);
       return false;
    }
    CloseHandle(t);
@@ -153,7 +153,7 @@ void net_scond_broadcast(net_scond *c) {
 
 static void *thread_main(void *arg) {
    thread_start s = *(thread_start *)arg;
-   free(arg);
+   NET_FREE(arg);
    // Writes to a closed socket return EPIPE instead of killing the process.
    sigset_t sigpipe;
    sigemptyset(&sigpipe);
@@ -164,7 +164,7 @@ static void *thread_main(void *arg) {
 }
 
 bool net_thread_start(void (*fn)(void *), void *arg) {
-   thread_start *s = malloc(sizeof(*s));
+   thread_start *s = NET_MALLOC(sizeof(*s));
    if (!s)
       return false;
    s->fn = fn;
@@ -182,7 +182,7 @@ bool net_thread_start(void (*fn)(void *), void *arg) {
    int r = pthread_create(&t, &attr, thread_main, s);
    pthread_attr_destroy(&attr);
    if (r != 0) {
-      free(s);
+      NET_FREE(s);
       return false;
    }
    return true;
@@ -226,14 +226,14 @@ char **net_strv_copy(const char *const *list, bool *ok) {
    size_t n = 0;
    while (list[n])
       n++;
-   char **copy = calloc(n + 1, sizeof(*copy));
+   char **copy = NET_CALLOC(n + 1, sizeof(*copy));
    if (!copy) {
       *ok = false;
       return NULL;
    }
    for (size_t i = 0; i < n; i++) {
       size_t len = strlen(list[i]) + 1;
-      copy[i] = malloc(len);
+      copy[i] = NET_MALLOC(len);
       if (!copy[i]) {
          *ok = false; // the list ends here, so net_strv_free frees it all
          break;
@@ -245,8 +245,8 @@ char **net_strv_copy(const char *const *list, bool *ok) {
 
 void net_strv_free(char **list) {
    for (size_t i = 0; list && list[i]; i++)
-      free(list[i]);
-   free(list);
+      NET_FREE(list[i]);
+   NET_FREE(list);
 }
 
 void net_error_set(net_error *e, int code, const char *fmt, ...) {

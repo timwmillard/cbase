@@ -363,8 +363,8 @@ void websocket_reader_init(websocket_reader *r, bool server,
 }
 
 void websocket_reader_free(websocket_reader *r) {
-   free(r->in);
-   free(r->msg);
+   NET_FREE(r->in);
+   NET_FREE(r->msg);
    memset(r, 0, sizeof(*r));
 }
 
@@ -374,7 +374,7 @@ static bool grow(uint8_t **buf, size_t *cap, size_t need) {
    size_t n = *cap ? *cap : 4096;
    while (n < need)
       n *= 2;
-   uint8_t *p = realloc(*buf, n);
+   uint8_t *p = NET_REALLOC(*buf, n);
    if (!p)
       return false;
    *buf = p;

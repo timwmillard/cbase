@@ -26,7 +26,7 @@ NATIVE_LIBS = -ldl -lpthread
 WEBC_UNIX   =
 endif
 
-TESTS = $(BUILD)/webc_test $(WEBC_UNIX) $(BUILD)/json_test \
+TESTS = $(BUILD)/webc_test $(WEBC_UNIX) $(BUILD)/webc_alloc_test $(BUILD)/json_test \
         $(BUILD)/phx_test $(BUILD)/mailbox_test
 
 .PHONY: all test tsan asan check-h clean
@@ -52,6 +52,10 @@ $(BUILD)/webc_test: net/tests/webc_test.c webc.h
 $(BUILD)/webc_test_unix: net/tests/webc_test.c webc.h
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(SAN) -DNET_BACKEND_UNIX $< -o $@ -ldl -lpthread
+
+$(BUILD)/webc_alloc_test: net/tests/webc_alloc_test.c webc.h
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(SAN) $< -o $@ $(NATIVE_LIBS)
 
 $(BUILD)/json_test: tests/json_test.c tests/test.h webc_json.h
 	@mkdir -p $(BUILD)

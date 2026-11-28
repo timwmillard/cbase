@@ -148,13 +148,13 @@ websocket *websocket_start(const websocket_desc *desc,
    char *url = ws ? net_url_string(&u) : NULL;
    net_url_free(&u);
    websocket_desc o = desc ? *desc : (websocket_desc){0};
-   websocket *w = calloc(1, sizeof(*w));
-   char *protocols = malloc(4096);
+   websocket *w = NET_CALLOC(1, sizeof(*w));
+   char *protocols = NET_MALLOC(4096);
    if (!url || !w || !protocols ||
        !join_protocols(req->protocols, protocols, 4096)) {
-      free(url);
-      free(w);
-      free(protocols);
+      NET_FREE(url);
+      NET_FREE(w);
+      NET_FREE(protocols);
       return NULL;
    }
    w->url = url;
@@ -170,10 +170,10 @@ websocket *websocket_start(const websocket_desc *desc,
    attrs.protocols = protocols[0] ? protocols : NULL;
    attrs.createOnMainThread = true;
    w->ws = emscripten_websocket_new(&attrs);
-   free(protocols);
+   NET_FREE(protocols);
    if (w->ws <= 0) {
-      free(w->url);
-      free(w);
+      NET_FREE(w->url);
+      NET_FREE(w);
       return NULL;
    }
    emscripten_websocket_set_onopen_callback(w->ws, w, on_open);
@@ -207,13 +207,13 @@ bool websocket_send_text(websocket *w, const char *data, size_t len) {
    if (!can_send(w, len))
       return false;
    // send_utf8_text wants a C string; messages are not NUL-terminated.
-   char *text = malloc(len + 1);
+   char *text = NET_MALLOC(len + 1);
    if (!text)
       return false;
    memcpy(text, data, len);
    text[len] = '\0';
    EMSCRIPTEN_RESULT r = emscripten_websocket_send_utf8_text(w->ws, text);
-   free(text);
+   NET_FREE(text);
    return r == EMSCRIPTEN_RESULT_SUCCESS;
 }
 
@@ -246,8 +246,8 @@ void websocket_free(websocket *w) {
    if (!w->closed)
       emscripten_websocket_close(w->ws, 1000, "");
    emscripten_websocket_delete(w->ws);
-   free(w->url);
-   free(w);
+   NET_FREE(w->url);
+   NET_FREE(w);
 }
 
 #endif

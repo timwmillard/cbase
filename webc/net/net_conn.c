@@ -82,7 +82,7 @@ bool net_pem_next(const char **pem, unsigned char **der, size_t *len) {
       return false;
    b += sizeof(begin) - 1;
    *pem = e + sizeof(end) - 1;
-   unsigned char *out = malloc((size_t)(e - b) / 4 * 3 + 3);
+   unsigned char *out = NET_MALLOC((size_t)(e - b) / 4 * 3 + 3);
    if (!out)
       return false;
    size_t n = 0;
