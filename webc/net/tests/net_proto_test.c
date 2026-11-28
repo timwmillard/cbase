@@ -194,25 +194,45 @@ static void test_handshake(void) {
                     "Connection: keep-alive, Upgrade\r\n"
                     "Sec-WebSocket-Accept:  s3pPLMBiTxaQ9kYGzzhZRbK+xOo= \r\n"
                     "\r\n\x81\x00";
-   size_t used = 0;
+   websocket_answer an;
    char err[128];
-   CHECK(websocket_parse_response(ok, strlen(ok) + 2, key, &used, err,
+   CHECK(websocket_parse_response(ok, strlen(ok) + 2, key, NULL, &an, err,
                                   sizeof(err)) == 1);
-   CHECK(used == strlen(ok) - 1); // the frame byte after the headers
-   CHECK(websocket_parse_response(ok, 40, key, &used, err, sizeof(err)) == 0);
+   CHECK(an.consumed == strlen(ok) - 1); // the frame byte after the headers
+   CHECK(an.status == 101 && an.reason_len == 19 && !an.protocol);
+   CHECK(an.headers_len == strlen(ok) - 1 - 34 - 2);
+   CHECK(memcmp(an.headers, "upgrade:", 8) == 0);
+   CHECK(websocket_parse_response(ok, 40, key, NULL, &an, err, sizeof(err)) ==
+         0);
 
    const char *refused = "HTTP/1.1 403 Forbidden\r\n\r\n";
-   CHECK(websocket_parse_response(refused, strlen(refused), key, &used, err,
-                                  sizeof(err)) == -1);
-   CHECK(strstr(err, "403") != NULL);
+   CHECK(websocket_parse_response(refused, strlen(refused), key, NULL, &an,
+                                  err, sizeof(err)) == -1);
+   CHECK(strstr(err, "403") != NULL && an.status == 403);
+   CHECK(an.reason_len == 9 && memcmp(an.reason, "Forbidden", 9) == 0);
 
    const char *bad_accept =
        "HTTP/1.1 101 OK\r\nUpgrade: websocket\r\n"
        "Connection: Upgrade\r\n"
        "Sec-WebSocket-Accept: AAAAAAAAAAAAAAAAAAAAAAAAAAA=\r\n"
        "\r\n";
-   CHECK(websocket_parse_response(bad_accept, strlen(bad_accept), key, &used,
-                                  err, sizeof(err)) == -1);
+   CHECK(websocket_parse_response(bad_accept, strlen(bad_accept), key, NULL,
+                                  &an, err, sizeof(err)) == -1);
+
+   const char *proto = "HTTP/1.1 101 OK\r\nUpgrade: websocket\r\n"
+                       "Connection: Upgrade\r\n"
+                       "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"
+                       "Sec-WebSocket-Protocol: chat\r\n"
+                       "\r\n";
+   const char *offered[] = {"superchat", "chat", NULL};
+   CHECK(websocket_parse_response(proto, strlen(proto), key, offered, &an, err,
+                                  sizeof(err)) == 1);
+   CHECK(an.protocol_len == 4 && memcmp(an.protocol, "chat", 4) == 0);
+   const char *other[] = {"v2", NULL};
+   CHECK(websocket_parse_response(proto, strlen(proto), key, other, &an, err,
+                                  sizeof(err)) == -1);
+   CHECK(websocket_parse_response(proto, strlen(proto), key, NULL, &an, err,
+                                  sizeof(err)) == -1);
 }
 
 static void test_utf8(void) {

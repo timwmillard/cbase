@@ -203,7 +203,7 @@ webc should too, without a blocking call.
 
 - [x] Internal functions are marked `NET_INTERNAL` (`net/net_internal.h`):
       `static` in `webc.h`, extern in the multi-file build so the tests reach
-      the protocol code. `webc.h` exports only the 11 functions in `net.h`;
+      the protocol code. `webc.h` exports only the functions in `net.h` (12 now);
       every public name starts with `http`, `websocket`, `event_source` or
       `net` (`NET_BACKEND_UNIX`, `NET_LIBSSL`).
 
@@ -213,9 +213,12 @@ webc should too, without a blocking call.
       strings fail as "bad URL". Allocate it.
 - [ ] Caller-supplied `Host`, `Content-Length` or `Connection` headers are
       sent twice. Let the caller's value replace the library's (or reject).
-- [ ] WS `on_open` reports the negotiated `Sec-WebSocket-Protocol` and the
+- [x] WS `on_open` reports the negotiated `Sec-WebSocket-Protocol` and the
       handshake response headers; a refused upgrade reports its HTTP status
       instead of burying it in the error string.
+      `on_open(w, protocol, const http_response *res, ud)`; `net_error`
+      gained `status`. A protocol that wasn't offered now fails the
+      handshake (RFC 6455 4.1, as browsers do).
 
 ## 2. HTTP features
 
@@ -255,9 +258,10 @@ A `.tls` sub-struct shared by `http_desc` and `websocket_desc`:
 
 ## 4. WebSocket features
 
-- [ ] **Send backpressure**: `websocket_buffered_amount()` (as in the browser) and a
+- [x] **Send backpressure**: `websocket_buffered_amount()` (as in the browser) and a
       `max_send_buffer` above which `websocket_send_*` returns false. The outgoing
-      queue is unbounded today.
+      queue is unbounded today. (0 = no limit, the default. The amount
+      includes frame headers and pings/pongs queued by the library.)
 - [ ] `websocket_ping()` and `on_pong` (RTT for games).
 - [ ] Distinguish the close code/reason we sent from the one received.
 
@@ -309,8 +313,8 @@ WebSocket vs the browser's `WebSocket`:
 | `onerror` (no detail), then `onclose` | `on_close(code, reason, err)` | ✓ folded (section 1); the browser's onerror says nothing, so `err` is synthesised |
 | `onclose(code, reason, wasClean)` | `on_close(code, reason, err)` | ✓ `err == NULL` is `wasClean` |
 | `send()` / `close(code, reason)` | `websocket_send_*` / `websocket_close` | ✓ both refuse before open |
-| `protocol` (negotiated) | missing | section 1 |
-| `bufferedAmount` | missing | section 4 |
+| `protocol` (negotiated) | `on_open`'s `protocol` | ✓ |
+| `bufferedAmount` | `websocket_buffered_amount()` | ✓ |
 | `readyState` | missing | small; add `websocket_state()` if wanted |
 | — | `headers`, `ping_interval_ms`, `max_message_size` | native only: browsers allow no handshake headers |
 
@@ -424,7 +428,7 @@ Browser parity first: the items that make native behave like `fetch` /
 2. ~~Error codes and the single terminal callback (http + websocket)~~ done
 3. ~~Buffered responses~~ done
 4. ~~Redirects~~ done
-5. Negotiated subprotocol on open, `websocket_buffered_amount`
+5. ~~Negotiated subprotocol on open, `websocket_buffered_amount`~~ done
 6. Browser WebSocket backend; port wobble (native and web) to `websocket_*`
 7. Prototype browser HTTP streaming (`EM_JS` fetch shim), then the browser
    HTTP backend

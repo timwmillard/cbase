@@ -170,7 +170,9 @@ static bool websocket_value_has(const char *v, size_t len, const char *token) {
 }
 
 int websocket_parse_response(const char *buf, size_t len, const char *key,
-                             size_t *consumed, char *err, size_t err_cap) {
+                             const char *const *protocols, websocket_answer *a,
+                             char *err, size_t err_cap) {
+   memset(a, 0, sizeof(*a));
    const char *end = NULL;
    for (size_t i = 0; i + 4 <= len; i++) {
       if (memcmp(buf + i, "\r\n\r\n", 4) == 0) {
@@ -185,7 +187,7 @@ int websocket_parse_response(const char *buf, size_t len, const char *key,
       }
       return 0;
    }
-   *consumed = (size_t)(end - buf) + 4;
+   a->consumed = (size_t)(end - buf) + 4;
 
    const char *line_end = memchr(buf, '\r', (size_t)(end - buf) + 1);
    int status = 0;
@@ -194,6 +196,15 @@ int websocket_parse_response(const char *buf, size_t len, const char *key,
       snprintf(err, err_cap, "not an HTTP response");
       return -1;
    }
+   a->status = status;
+   a->reason = buf + 12;
+   while (a->reason < line_end && *a->reason == ' ')
+      a->reason++;
+   a->reason_len = (size_t)(line_end - a->reason);
+   a->headers = line_end + 2;
+   a->headers_len = (size_t)(end + 2 - a->headers);
+   if (a->headers_len < 2)
+      a->headers_len = 0; // no header lines
    if (status != 101) {
       snprintf(err, err_cap, "server refused the upgrade: %.*s",
                (int)(line_end - buf > 80 ? 80 : line_end - buf), buf);
@@ -221,6 +232,11 @@ int websocket_parse_response(const char *buf, size_t len, const char *key,
          else if (name_len == 20 &&
                   websocket_value_has(line, 20, "sec-websocket-accept"))
             accept = v_len == 28 && memcmp(v, expected, 28) == 0;
+         else if (name_len == 22 &&
+                  websocket_value_has(line, 22, "sec-websocket-protocol")) {
+            a->protocol = v;
+            a->protocol_len = v_len;
+         }
       }
       line = eol + 2;
    }
@@ -231,6 +247,18 @@ int websocket_parse_response(const char *buf, size_t len, const char *key,
    if (!accept) {
       snprintf(err, err_cap, "bad Sec-WebSocket-Accept");
       return -1;
+   }
+   if (a->protocol) {
+      bool offered = false;
+      for (int i = 0; protocols && protocols[i] && !offered; i++)
+         offered = strlen(protocols[i]) == a->protocol_len &&
+                   memcmp(protocols[i], a->protocol, a->protocol_len) == 0;
+      if (!offered) {
+         snprintf(err, err_cap, "server chose a subprotocol not offered: %.*s",
+                  (int)(a->protocol_len > 64 ? 64 : a->protocol_len),
+                  a->protocol);
+         return -1;
+      }
    }
    return 1;
 }

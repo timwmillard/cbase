@@ -188,7 +188,7 @@ Freeing a handle reports nothing, so there is no "cancelled" code.
 ```c
 websocket *w = websocket_start(
    &(websocket_desc){
-      .on_open = on_open,
+      .on_open = on_open,       // (websocket *, protocol, res, user_data)
       .on_message = on_message, // (websocket *, data, len, binary, user_data)
       .on_close = on_close,     // (websocket *, code, reason, err, user_data)
    },
@@ -205,6 +205,12 @@ websocket_close(w, WEBSOCKET_CLOSE_NORMAL, "bye");
   whether or not the connection opened. `err` is NULL after a clean close
   (including `websocket_close` before it opened) and says why otherwise;
   `code` is then usually `WEBSOCKET_CLOSE_ABNORMAL` (1006).
+- `on_open` gets the subprotocol the server chose (`""` for none; one it
+  wasn't offered fails the connection) and the handshake response for
+  `http_header()`. A refused upgrade fails with `err->status` set (e.g. 403).
+- `websocket_buffered_amount()` is the bytes still queued, like the
+  browser's `bufferedAmount`; with `max_send_buffer` set, `websocket_send_*`
+  returns false rather than queue past it.
 - Keepalive pings every 30 s by default (`ping_interval_ms = -1` turns it
   off); the connection fails if nothing is received for two intervals.
 - Messages larger than `max_message_size` (default 16 MiB) close the

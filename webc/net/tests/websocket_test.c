@@ -210,11 +210,18 @@ static void serve(conn *c) {
       }
       return;
    }
+   if (strcmp(path, "/forbidden") == 0) {
+      send_all(c->fd, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n",
+               45);
+      return;
+   }
 
    char key[64], accept[29], resp[512], proto[128];
    header(c->req, "Sec-WebSocket-Key", key, sizeof(key));
    header(c->req, "Sec-WebSocket-Protocol", proto, sizeof(proto));
    proto[strcspn(proto, ", ")] = '\0'; // pick the first one offered
+   if (strcmp(path, "/wrong-protocol") == 0)
+      snprintf(proto, sizeof(proto), "evil");
    websocket_accept_key(key, accept);
    char proto_line[160] = "";
    if (proto[0])
@@ -224,6 +231,7 @@ static void serve(conn *c) {
                     "HTTP/1.1 101 Switching Protocols\r\n"
                     "Upgrade: websocket\r\n"
                     "Connection: Upgrade\r\n"
+                    "X-Server: test\r\n"
                     "Sec-WebSocket-Accept: %s\r\n%s\r\n",
                     accept, proto_line);
    send_all(c->fd, resp, (size_t)n);
@@ -231,6 +239,10 @@ static void serve(conn *c) {
    bool echo = strcmp(path, "/echo") == 0;
    bool sink = strcmp(path, "/sink") == 0;
    bool silent = strcmp(path, "/silent") == 0;
+   if (strcmp(path, "/stall") == 0) {
+      sleep_ms(1500); // reads nothing, so the client's sends back up
+      return;
+   }
    if (sink) {
       sleep_ms(SINK_DELAY_MS);
       c->in_order = true;
@@ -360,7 +372,10 @@ typedef struct {
    pthread_cond_t c;
    bool opened, closed;
    bool free_on_close, free_on_message;
-   int close_code, messages, errors, error_code, callbacks_after_close;
+   int close_code, messages, errors, error_code, error_status,
+       callbacks_after_close;
+   char protocol[32], x_server[16];
+   int open_status;
    char reason[128], error[256];
    uint8_t *msg;
    size_t msg_len;
@@ -368,10 +383,17 @@ typedef struct {
    int64_t closed_at;
 } client;
 
-static void on_open(websocket *w, void *user) {
+static void on_open(websocket *w, const char *protocol,
+                    const http_response *res, void *user) {
    (void)w;
    client *c = user;
    pthread_mutex_lock(&c->m);
+   snprintf(c->protocol, sizeof(c->protocol), "%s", protocol);
+   c->open_status = res->status;
+   size_t len;
+   const char *v = http_header(res, "x-server", &len);
+   if (v)
+      snprintf(c->x_server, sizeof(c->x_server), "%.*s", (int)len, v);
    if (c->closed)
       c->callbacks_after_close++;
    c->opened = true;
@@ -409,6 +431,7 @@ static void on_close(websocket *w, int code, const char *reason,
       CHECK(err->code != NET_OK && err->message[0]);
       c->errors++;
       c->error_code = err->code;
+      c->error_status = err->status;
       snprintf(c->error, sizeof(c->error), "%s", err->message);
    }
    c->closed = true;
@@ -575,8 +598,42 @@ static void test_headers_and_protocols(void) {
    CHECK(websocket_send_text(w, "headers", 7));
    WAIT(&c, c.messages == 1);
    CHECK(last_is(&c, "x=abc proto=v2, v1"));
+   CHECK(strcmp(c.protocol, "v2") == 0 && c.open_status == 101);
+   CHECK(strcmp(c.x_server, "test") == 0);
    websocket_free(w);
    client_free(&c);
+
+   // No protocols offered: none chosen.
+   d = client_desc(&c);
+   w = websocket_start(&d, &(websocket_request){.url = url});
+   WAIT(&c, c.opened || c.closed);
+   CHECK(c.opened && c.protocol[0] == '\0');
+   websocket_free(w);
+   client_free(&c);
+
+   // The server picks one we didn't offer: fail like a browser.
+   url_for(url, sizeof(url), "/wrong-protocol");
+   d = client_desc(&c);
+   w = websocket_start(&d, &(websocket_request){
+                               .url = url,
+                               .protocols = (const char *[]){"v1", NULL},
+                           });
+   WAIT(&c, c.closed);
+   CHECK(!c.opened && c.errors == 1 && c.error_code == NET_ERR_PROTOCOL);
+   CHECK(c.error_status == 0);
+   websocket_free(w);
+   client_free(&c);
+
+   // A refused upgrade reports its status.
+   url_for(url, sizeof(url), "/forbidden");
+   d = client_desc(&c);
+   w = websocket_start(&d, &(websocket_request){.url = url});
+   WAIT(&c, c.closed);
+   CHECK(!c.opened && c.error_code == NET_ERR_PROTOCOL);
+   CHECK(c.error_status == 403 && strstr(c.error, "403"));
+   websocket_free(w);
+   client_free(&c);
+   url_for(url, sizeof(url), "/echo");
 
    // A header with a line break would inject headers: refused.
    d = client_desc(&c);
@@ -590,6 +647,38 @@ static void test_headers_and_protocols(void) {
       CHECK(!c.opened && c.errors == 1);
       websocket_free(w);
    }
+   client_free(&c);
+}
+
+static void test_backpressure(void) {
+   client c;
+   websocket_desc d = client_desc(&c);
+   websocket *w = open_to(d, "/echo");
+   WAIT(&c, c.opened);
+   CHECK(websocket_buffered_amount(w) == 0);
+   CHECK(websocket_send_text(w, "hi", 2));
+   WAIT(&c, c.messages == 1);
+   CHECK(websocket_buffered_amount(w) == 0); // sent, since it was echoed
+   websocket_free(w);
+   client_free(&c);
+
+   // A server that reads nothing: sends back up to max_send_buffer.
+   enum { LIMIT = 1 << 20, PIECE = 64 << 10 };
+   d = client_desc(&c);
+   d.max_send_buffer = LIMIT;
+   w = open_to(d, "/stall");
+   WAIT(&c, c.opened);
+   char *piece = calloc(1, PIECE);
+   int sent = 0;
+   while (sent < 4000 && websocket_send_binary(w, piece, PIECE))
+      sent++;
+   size_t queued = websocket_buffered_amount(w);
+   CHECK(sent < 4000); // refused at some point
+   CHECK(queued > LIMIT - PIECE - 64 && queued <= LIMIT);
+   CHECK(!websocket_send_binary(w, piece, PIECE));
+   CHECK(!websocket_send_binary(w, piece, LIMIT + 1)); // never fits
+   free(piece);
+   websocket_free(w);
    client_free(&c);
 }
 
@@ -901,6 +990,7 @@ int main(int argc, char **argv) {
        {"bad_args", test_bad_args},
        {"echo", test_echo},
        {"headers_and_protocols", test_headers_and_protocols},
+       {"backpressure", test_backpressure},
        {"server_close", test_server_close},
        {"server_drops", test_server_drops},
        {"refused", test_refused},

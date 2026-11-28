@@ -33,12 +33,27 @@ NET_INTERNAL int websocket_build_request(char *out, size_t cap,
                                          const char *const *headers,
                                          const char *const *protocols);
 
-// Checks the server's answer to the upgrade request. 1: accepted, *consumed
-// is the length of the HTTP response (frames may follow it in buf). 0: not
-// complete yet. -1: refused, with the reason in err.
+// The server's answer to the upgrade request; pointers are into buf.
+typedef struct {
+   size_t consumed; // the HTTP response's length (frames may follow it)
+   int status;      // also set when refused, 0 if not an HTTP response
+   const char *reason;
+   size_t reason_len;
+   const char *headers; // the header lines, each ending in CRLF
+   size_t headers_len;
+   const char *protocol; // Sec-WebSocket-Protocol, NULL if none
+   size_t protocol_len;
+} websocket_answer;
+
+// Checks the server's answer to the upgrade request. protocols are the ones
+// offered (NULL-terminated, may be NULL); the server may pick one of them or
+// none. 1: accepted. 0: not complete yet. -1: refused, with the reason in
+// err.
 NET_INTERNAL int websocket_parse_response(const char *buf, size_t len,
-                                          const char *key, size_t *consumed,
-                                          char *err, size_t err_cap);
+                                          const char *key,
+                                          const char *const *protocols,
+                                          websocket_answer *a, char *err,
+                                          size_t err_cap);
 
 enum {
    WEBSOCKET_OP_CONT = 0x0,

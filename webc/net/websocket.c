@@ -23,7 +23,8 @@
 #define CLOSE_TIMEOUT_MS           5000
 
 struct websocket {
-   void (*on_open)(websocket *w, void *user_data);
+   void (*on_open)(websocket *w, const char *protocol, const http_response *res,
+                   void *user_data);
    void (*on_message)(websocket *w, const char *data, size_t len, bool binary,
                       void *user_data);
    void (*on_close)(websocket *w, int code, const char *reason,
@@ -32,6 +33,7 @@ struct websocket {
    net_url url;
    char **headers, **protocols;
    int connect_timeout_ms, ping_interval_ms;
+   size_t max_send; // 0: no limit
 
    net_mutex cb_lock;
    bool freed; // under cb_lock: no more callbacks
@@ -40,6 +42,7 @@ struct websocket {
    net_conn *conn; // NULL once the network thread has closed it
    uint8_t *out;   // encoded frames waiting for the network thread
    size_t out_len, out_cap;
+   size_t buffered; // queued bytes not yet written: out and the batch
    bool open, closing, aborted, done;
    int close_code;
    char close_reason[124];
@@ -47,6 +50,10 @@ struct websocket {
 
    // Network thread only.
    websocket_reader reader;
+   char protocol[128];  // negotiated
+   char *answer;        // the handshake response, until on_open
+   http_response res;
+   char url_str[2400];
 };
 
 static NET_THREAD_LOCAL websocket *websocket_current;
@@ -77,7 +84,7 @@ static void wake(websocket *w) {
 static void emit_open(websocket *w) {
    net_mutex_lock(&w->cb_lock);
    if (!w->freed && w->on_open)
-      w->on_open(w, w->user_data);
+      w->on_open(w, w->protocol, &w->res, w->user_data);
    net_mutex_unlock(&w->cb_lock);
 }
 
@@ -115,8 +122,9 @@ static bool queue_frame(websocket *w, int op, const void *data, size_t len) {
    }
    uint8_t mask[4];
    random_mask(w, mask);
-   w->out_len +=
-       websocket_frame_encode(w->out + w->out_len, op, data, len, mask);
+   size_t n = websocket_frame_encode(w->out + w->out_len, op, data, len, mask);
+   w->out_len += n;
+   w->buffered += n;
    return true;
 }
 
@@ -131,6 +139,32 @@ static void queue_control(websocket *w, int op, const void *data, size_t len) {
 static void ws_conn_error(websocket *w, const char *doing, net_error *err) {
    net_error_set(err, net_conn_code(w->conn), "%s%s%s", doing,
                  doing[0] ? ": " : "", net_conn_error(w->conn));
+}
+
+// Keeps the handshake response for on_open, with the reason phrase
+// NUL-terminated in the copy.
+static bool keep_answer(websocket *w, const char *resp,
+                        const websocket_answer *an) {
+   w->answer = malloc(an->consumed + 1);
+   if (!w->answer)
+      return false;
+   memcpy(w->answer, resp, an->consumed);
+   w->answer[an->consumed] = '\0';
+   size_t reason = (size_t)(an->reason - resp);
+   w->answer[reason + an->reason_len] = '\0';
+   snprintf(w->protocol, sizeof(w->protocol), "%.*s", (int)an->protocol_len,
+            an->protocol ? an->protocol : "");
+   if (net_url_format(&w->url, w->url_str, sizeof(w->url_str)) < 0)
+      w->url_str[0] = '\0';
+   w->res = (http_response){
+       .url = w->url_str,
+       .status = an->status,
+       .version = resp[7] == '0' ? 10 : 11,
+       .reason = w->answer + reason,
+       .headers = w->answer + (an->headers - resp),
+       .headers_len = an->headers_len,
+   };
+   return true;
 }
 
 static bool handshake(websocket *w, int64_t deadline, net_error *err) {
@@ -167,14 +201,21 @@ static bool handshake(websocket *w, int64_t deadline, net_error *err) {
          return false;
       }
       len += (size_t)r;
-      size_t used = 0;
-      int ok = websocket_parse_response(resp, len, key, &used, err->message,
-                                        sizeof(err->message));
+      websocket_answer an;
+      int ok = websocket_parse_response(resp, len, key,
+                                        (const char *const *)w->protocols, &an,
+                                        err->message, sizeof(err->message));
       if (ok < 0) {
          err->code = len > 16384 ? NET_ERR_TOO_LARGE : NET_ERR_PROTOCOL;
+         err->status = an.status == 101 ? 0 : an.status;
          return false;
       }
+      size_t used = an.consumed;
       if (ok > 0) {
+         if (!keep_answer(w, resp, &an)) {
+            net_error_set(err, NET_ERR_NOMEM, "out of memory");
+            return false;
+         }
          // Frames the server sent right after its answer.
          if (len > used &&
              !websocket_reader_feed(&w->reader, resp + used, len - used)) {
@@ -245,6 +286,9 @@ static void run_open(websocket *w, int *code, char *reason, net_error *err) {
          if (n == NET_CONN_AGAIN)
             break;
          o.pos += (size_t)n;
+         net_mutex_lock(&w->lock);
+         w->buffered -= (size_t)n;
+         net_mutex_unlock(&w->lock);
       }
       if (got_close && o.pos == o.len) {
          *err = (net_error){0};
@@ -378,6 +422,7 @@ static void websocket_destroy(websocket *w) {
    net_strv_free(w->headers);
    net_strv_free(w->protocols);
    free(w->out);
+   free(w->answer);
    websocket_reader_free(&w->reader);
    net_conn_free(w->conn);
    net_mutex_destroy(&w->lock);
@@ -402,6 +447,8 @@ static void websocket_run(void *arg) {
       net_mutex_unlock(&w->lock);
       if (go) {
          emit_open(w);
+         free(w->answer);
+         w->answer = NULL;
          run_open(w, &code, reason, &err);
       }
    }
@@ -448,6 +495,7 @@ websocket *websocket_start(const websocket_desc *desc,
    w->on_message = o.on_message;
    w->on_close = o.on_close;
    w->user_data = o.user_data;
+   w->max_send = o.max_send_buffer;
    w->connect_timeout_ms = o.connect_timeout_ms > 0
                                ? o.connect_timeout_ms
                                : DEFAULT_CONNECT_TIMEOUT_MS;
@@ -475,11 +523,20 @@ websocket *websocket_start(const websocket_desc *desc,
 
 static bool send_message(websocket *w, int op, const void *data, size_t len) {
    net_mutex_lock(&w->lock);
-   bool ok = w->open && !w->closing && queue_frame(w, op, data, len);
+   bool room = !w->max_send || (len <= w->max_send &&
+                                w->buffered <= w->max_send - len);
+   bool ok = w->open && !w->closing && room && queue_frame(w, op, data, len);
    if (ok)
       wake(w);
    net_mutex_unlock(&w->lock);
    return ok;
+}
+
+size_t websocket_buffered_amount(websocket *w) {
+   net_mutex_lock(&w->lock);
+   size_t n = w->buffered;
+   net_mutex_unlock(&w->lock);
+   return n;
 }
 
 bool websocket_send_text(websocket *w, const char *data, size_t len) {

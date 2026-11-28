@@ -183,6 +183,7 @@ void net_strv_free(char **list) {
 
 void net_error_set(net_error *e, int code, const char *fmt, ...) {
    e->code = code ? code : NET_ERR_CLOSED; // never "no error"
+   e->status = 0;
    va_list ap;
    va_start(ap, fmt);
    vsnprintf(e->message, sizeof(e->message), fmt, ap);

@@ -80,12 +80,15 @@ enum {
 
 typedef struct {
    int code;          // NET_ERR_*
+   int status;        // the HTTP status of a refused WebSocket upgrade, or 0
    char message[256]; // the detail, e.g. "connect to example.com:443: ..."
 } net_error;
 
 /* HTTP ------------------------------------------------------------------ */
 
 typedef struct http http;
+
+// A response head (also a WebSocket handshake's, in on_open).
 
 typedef struct {
    const char *url;     // the URL that answered, after any redirects
@@ -172,12 +175,21 @@ typedef struct {
    int connect_timeout_ms;  // 0 = default (10 s)
    int ping_interval_ms;    // 0 = default (30 s), -1 = off
    size_t max_message_size; // 0 = default (16 MiB)
+   // websocket_send_* fails while websocket_buffered_amount() would go over
+   // this. 0 = no limit.
+   size_t max_send_buffer;
 
    // Run on a network thread. on_close runs exactly once, last, whether the
    // connection opened or not: err is NULL after a clean close handshake (or
    // websocket_close before it opened), and says why otherwise; code is then
-   // usually WEBSOCKET_CLOSE_ABNORMAL. All optional.
-   void (*on_open)(websocket *w, void *user_data);
+   // usually WEBSOCKET_CLOSE_ABNORMAL. A refused upgrade sets err->status.
+   // All optional.
+   //
+   // on_open: protocol is the subprotocol the server chose from
+   // websocket_request.protocols, "" for none; res is the handshake
+   // response (101, headers for http_header), valid during the call.
+   void (*on_open)(websocket *w, const char *protocol, const http_response *res,
+                   void *user_data);
    void (*on_message)(websocket *w, const char *data, size_t len, bool binary,
                       void *user_data);
    void (*on_close)(websocket *w, int code, const char *reason,
@@ -207,9 +219,14 @@ enum {
 websocket *websocket_start(const websocket_desc *desc,
                            const websocket_request *req);
 
-// Thread-safe. False before on_open or after websocket_close.
+// Thread-safe. False before on_open, after websocket_close, or when the
+// message would take websocket_buffered_amount() over max_send_buffer.
 bool websocket_send_text(websocket *w, const char *data, size_t len);
 bool websocket_send_binary(websocket *w, const void *data, size_t len);
+
+// Thread-safe. Bytes queued by websocket_send_* (with frame headers) that
+// have not been handed to the OS yet, like the browser's bufferedAmount.
+size_t websocket_buffered_amount(websocket *w);
 
 // Thread-safe. Starts the close handshake; on_close follows.
 void websocket_close(websocket *w, int code, const char *reason);
@@ -519,6 +536,7 @@ void net_strv_free(char **list) {
 
 void net_error_set(net_error *e, int code, const char *fmt, ...) {
    e->code = code ? code : NET_ERR_CLOSED; // never "no error"
+   e->status = 0;
    va_list ap;
    va_start(ap, fmt);
    vsnprintf(e->message, sizeof(e->message), fmt, ap);
@@ -2635,12 +2653,27 @@ NET_INTERNAL int websocket_build_request(char *out, size_t cap,
                                          const char *const *headers,
                                          const char *const *protocols);
 
-// Checks the server's answer to the upgrade request. 1: accepted, *consumed
-// is the length of the HTTP response (frames may follow it in buf). 0: not
-// complete yet. -1: refused, with the reason in err.
+// The server's answer to the upgrade request; pointers are into buf.
+typedef struct {
+   size_t consumed; // the HTTP response's length (frames may follow it)
+   int status;      // also set when refused, 0 if not an HTTP response
+   const char *reason;
+   size_t reason_len;
+   const char *headers; // the header lines, each ending in CRLF
+   size_t headers_len;
+   const char *protocol; // Sec-WebSocket-Protocol, NULL if none
+   size_t protocol_len;
+} websocket_answer;
+
+// Checks the server's answer to the upgrade request. protocols are the ones
+// offered (NULL-terminated, may be NULL); the server may pick one of them or
+// none. 1: accepted. 0: not complete yet. -1: refused, with the reason in
+// err.
 NET_INTERNAL int websocket_parse_response(const char *buf, size_t len,
-                                          const char *key, size_t *consumed,
-                                          char *err, size_t err_cap);
+                                          const char *key,
+                                          const char *const *protocols,
+                                          websocket_answer *a, char *err,
+                                          size_t err_cap);
 
 enum {
    WEBSOCKET_OP_CONT = 0x0,
@@ -2874,7 +2907,9 @@ static bool websocket_value_has(const char *v, size_t len, const char *token) {
 }
 
 int websocket_parse_response(const char *buf, size_t len, const char *key,
-                             size_t *consumed, char *err, size_t err_cap) {
+                             const char *const *protocols, websocket_answer *a,
+                             char *err, size_t err_cap) {
+   memset(a, 0, sizeof(*a));
    const char *end = NULL;
    for (size_t i = 0; i + 4 <= len; i++) {
       if (memcmp(buf + i, "\r\n\r\n", 4) == 0) {
@@ -2889,7 +2924,7 @@ int websocket_parse_response(const char *buf, size_t len, const char *key,
       }
       return 0;
    }
-   *consumed = (size_t)(end - buf) + 4;
+   a->consumed = (size_t)(end - buf) + 4;
 
    const char *line_end = memchr(buf, '\r', (size_t)(end - buf) + 1);
    int status = 0;
@@ -2898,6 +2933,15 @@ int websocket_parse_response(const char *buf, size_t len, const char *key,
       snprintf(err, err_cap, "not an HTTP response");
       return -1;
    }
+   a->status = status;
+   a->reason = buf + 12;
+   while (a->reason < line_end && *a->reason == ' ')
+      a->reason++;
+   a->reason_len = (size_t)(line_end - a->reason);
+   a->headers = line_end + 2;
+   a->headers_len = (size_t)(end + 2 - a->headers);
+   if (a->headers_len < 2)
+      a->headers_len = 0; // no header lines
    if (status != 101) {
       snprintf(err, err_cap, "server refused the upgrade: %.*s",
                (int)(line_end - buf > 80 ? 80 : line_end - buf), buf);
@@ -2925,6 +2969,11 @@ int websocket_parse_response(const char *buf, size_t len, const char *key,
          else if (name_len == 20 &&
                   websocket_value_has(line, 20, "sec-websocket-accept"))
             accept = v_len == 28 && memcmp(v, expected, 28) == 0;
+         else if (name_len == 22 &&
+                  websocket_value_has(line, 22, "sec-websocket-protocol")) {
+            a->protocol = v;
+            a->protocol_len = v_len;
+         }
       }
       line = eol + 2;
    }
@@ -2935,6 +2984,18 @@ int websocket_parse_response(const char *buf, size_t len, const char *key,
    if (!accept) {
       snprintf(err, err_cap, "bad Sec-WebSocket-Accept");
       return -1;
+   }
+   if (a->protocol) {
+      bool offered = false;
+      for (int i = 0; protocols && protocols[i] && !offered; i++)
+         offered = strlen(protocols[i]) == a->protocol_len &&
+                   memcmp(protocols[i], a->protocol, a->protocol_len) == 0;
+      if (!offered) {
+         snprintf(err, err_cap, "server chose a subprotocol not offered: %.*s",
+                  (int)(a->protocol_len > 64 ? 64 : a->protocol_len),
+                  a->protocol);
+         return -1;
+      }
    }
    return 1;
 }
@@ -3208,7 +3269,8 @@ websocket_event websocket_reader_next(websocket_reader *r) {
 #define CLOSE_TIMEOUT_MS           5000
 
 struct websocket {
-   void (*on_open)(websocket *w, void *user_data);
+   void (*on_open)(websocket *w, const char *protocol, const http_response *res,
+                   void *user_data);
    void (*on_message)(websocket *w, const char *data, size_t len, bool binary,
                       void *user_data);
    void (*on_close)(websocket *w, int code, const char *reason,
@@ -3217,6 +3279,7 @@ struct websocket {
    net_url url;
    char **headers, **protocols;
    int connect_timeout_ms, ping_interval_ms;
+   size_t max_send; // 0: no limit
 
    net_mutex cb_lock;
    bool freed; // under cb_lock: no more callbacks
@@ -3225,6 +3288,7 @@ struct websocket {
    net_conn *conn; // NULL once the network thread has closed it
    uint8_t *out;   // encoded frames waiting for the network thread
    size_t out_len, out_cap;
+   size_t buffered; // queued bytes not yet written: out and the batch
    bool open, closing, aborted, done;
    int close_code;
    char close_reason[124];
@@ -3232,6 +3296,10 @@ struct websocket {
 
    // Network thread only.
    websocket_reader reader;
+   char protocol[128];  // negotiated
+   char *answer;        // the handshake response, until on_open
+   http_response res;
+   char url_str[2400];
 };
 
 static NET_THREAD_LOCAL websocket *websocket_current;
@@ -3262,7 +3330,7 @@ static void wake(websocket *w) {
 static void emit_open(websocket *w) {
    net_mutex_lock(&w->cb_lock);
    if (!w->freed && w->on_open)
-      w->on_open(w, w->user_data);
+      w->on_open(w, w->protocol, &w->res, w->user_data);
    net_mutex_unlock(&w->cb_lock);
 }
 
@@ -3300,8 +3368,9 @@ static bool queue_frame(websocket *w, int op, const void *data, size_t len) {
    }
    uint8_t mask[4];
    random_mask(w, mask);
-   w->out_len +=
-       websocket_frame_encode(w->out + w->out_len, op, data, len, mask);
+   size_t n = websocket_frame_encode(w->out + w->out_len, op, data, len, mask);
+   w->out_len += n;
+   w->buffered += n;
    return true;
 }
 
@@ -3316,6 +3385,32 @@ static void queue_control(websocket *w, int op, const void *data, size_t len) {
 static void ws_conn_error(websocket *w, const char *doing, net_error *err) {
    net_error_set(err, net_conn_code(w->conn), "%s%s%s", doing,
                  doing[0] ? ": " : "", net_conn_error(w->conn));
+}
+
+// Keeps the handshake response for on_open, with the reason phrase
+// NUL-terminated in the copy.
+static bool keep_answer(websocket *w, const char *resp,
+                        const websocket_answer *an) {
+   w->answer = malloc(an->consumed + 1);
+   if (!w->answer)
+      return false;
+   memcpy(w->answer, resp, an->consumed);
+   w->answer[an->consumed] = '\0';
+   size_t reason = (size_t)(an->reason - resp);
+   w->answer[reason + an->reason_len] = '\0';
+   snprintf(w->protocol, sizeof(w->protocol), "%.*s", (int)an->protocol_len,
+            an->protocol ? an->protocol : "");
+   if (net_url_format(&w->url, w->url_str, sizeof(w->url_str)) < 0)
+      w->url_str[0] = '\0';
+   w->res = (http_response){
+       .url = w->url_str,
+       .status = an->status,
+       .version = resp[7] == '0' ? 10 : 11,
+       .reason = w->answer + reason,
+       .headers = w->answer + (an->headers - resp),
+       .headers_len = an->headers_len,
+   };
+   return true;
 }
 
 static bool handshake(websocket *w, int64_t deadline, net_error *err) {
@@ -3352,14 +3447,21 @@ static bool handshake(websocket *w, int64_t deadline, net_error *err) {
          return false;
       }
       len += (size_t)r;
-      size_t used = 0;
-      int ok = websocket_parse_response(resp, len, key, &used, err->message,
-                                        sizeof(err->message));
+      websocket_answer an;
+      int ok = websocket_parse_response(resp, len, key,
+                                        (const char *const *)w->protocols, &an,
+                                        err->message, sizeof(err->message));
       if (ok < 0) {
          err->code = len > 16384 ? NET_ERR_TOO_LARGE : NET_ERR_PROTOCOL;
+         err->status = an.status == 101 ? 0 : an.status;
          return false;
       }
+      size_t used = an.consumed;
       if (ok > 0) {
+         if (!keep_answer(w, resp, &an)) {
+            net_error_set(err, NET_ERR_NOMEM, "out of memory");
+            return false;
+         }
          // Frames the server sent right after its answer.
          if (len > used &&
              !websocket_reader_feed(&w->reader, resp + used, len - used)) {
@@ -3430,6 +3532,9 @@ static void run_open(websocket *w, int *code, char *reason, net_error *err) {
          if (n == NET_CONN_AGAIN)
             break;
          o.pos += (size_t)n;
+         net_mutex_lock(&w->lock);
+         w->buffered -= (size_t)n;
+         net_mutex_unlock(&w->lock);
       }
       if (got_close && o.pos == o.len) {
          *err = (net_error){0};
@@ -3563,6 +3668,7 @@ static void websocket_destroy(websocket *w) {
    net_strv_free(w->headers);
    net_strv_free(w->protocols);
    free(w->out);
+   free(w->answer);
    websocket_reader_free(&w->reader);
    net_conn_free(w->conn);
    net_mutex_destroy(&w->lock);
@@ -3587,6 +3693,8 @@ static void websocket_run(void *arg) {
       net_mutex_unlock(&w->lock);
       if (go) {
          emit_open(w);
+         free(w->answer);
+         w->answer = NULL;
          run_open(w, &code, reason, &err);
       }
    }
@@ -3633,6 +3741,7 @@ websocket *websocket_start(const websocket_desc *desc,
    w->on_message = o.on_message;
    w->on_close = o.on_close;
    w->user_data = o.user_data;
+   w->max_send = o.max_send_buffer;
    w->connect_timeout_ms = o.connect_timeout_ms > 0
                                ? o.connect_timeout_ms
                                : DEFAULT_CONNECT_TIMEOUT_MS;
@@ -3660,11 +3769,20 @@ websocket *websocket_start(const websocket_desc *desc,
 
 static bool send_message(websocket *w, int op, const void *data, size_t len) {
    net_mutex_lock(&w->lock);
-   bool ok = w->open && !w->closing && queue_frame(w, op, data, len);
+   bool room = !w->max_send || (len <= w->max_send &&
+                                w->buffered <= w->max_send - len);
+   bool ok = w->open && !w->closing && room && queue_frame(w, op, data, len);
    if (ok)
       wake(w);
    net_mutex_unlock(&w->lock);
    return ok;
+}
+
+size_t websocket_buffered_amount(websocket *w) {
+   net_mutex_lock(&w->lock);
+   size_t n = w->buffered;
+   net_mutex_unlock(&w->lock);
+   return n;
 }
 
 bool websocket_send_text(websocket *w, const char *data, size_t len) {

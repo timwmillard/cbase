@@ -43,12 +43,15 @@ enum {
 
 typedef struct {
    int code;          // NET_ERR_*
+   int status;        // the HTTP status of a refused WebSocket upgrade, or 0
    char message[256]; // the detail, e.g. "connect to example.com:443: ..."
 } net_error;
 
 /* HTTP ------------------------------------------------------------------ */
 
 typedef struct http http;
+
+// A response head (also a WebSocket handshake's, in on_open).
 
 typedef struct {
    const char *url;     // the URL that answered, after any redirects
@@ -135,12 +138,21 @@ typedef struct {
    int connect_timeout_ms;  // 0 = default (10 s)
    int ping_interval_ms;    // 0 = default (30 s), -1 = off
    size_t max_message_size; // 0 = default (16 MiB)
+   // websocket_send_* fails while websocket_buffered_amount() would go over
+   // this. 0 = no limit.
+   size_t max_send_buffer;
 
    // Run on a network thread. on_close runs exactly once, last, whether the
    // connection opened or not: err is NULL after a clean close handshake (or
    // websocket_close before it opened), and says why otherwise; code is then
-   // usually WEBSOCKET_CLOSE_ABNORMAL. All optional.
-   void (*on_open)(websocket *w, void *user_data);
+   // usually WEBSOCKET_CLOSE_ABNORMAL. A refused upgrade sets err->status.
+   // All optional.
+   //
+   // on_open: protocol is the subprotocol the server chose from
+   // websocket_request.protocols, "" for none; res is the handshake
+   // response (101, headers for http_header), valid during the call.
+   void (*on_open)(websocket *w, const char *protocol, const http_response *res,
+                   void *user_data);
    void (*on_message)(websocket *w, const char *data, size_t len, bool binary,
                       void *user_data);
    void (*on_close)(websocket *w, int code, const char *reason,
@@ -170,9 +182,14 @@ enum {
 websocket *websocket_start(const websocket_desc *desc,
                            const websocket_request *req);
 
-// Thread-safe. False before on_open or after websocket_close.
+// Thread-safe. False before on_open, after websocket_close, or when the
+// message would take websocket_buffered_amount() over max_send_buffer.
 bool websocket_send_text(websocket *w, const char *data, size_t len);
 bool websocket_send_binary(websocket *w, const void *data, size_t len);
+
+// Thread-safe. Bytes queued by websocket_send_* (with frame headers) that
+// have not been handed to the OS yet, like the browser's bufferedAmount.
+size_t websocket_buffered_amount(websocket *w);
 
 // Thread-safe. Starts the close handshake; on_close follows.
 void websocket_close(websocket *w, int code, const char *reason);
