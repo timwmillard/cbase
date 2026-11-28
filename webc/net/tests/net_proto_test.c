@@ -4,7 +4,7 @@
 
 #include "net/http_proto.h"
 #include "net/net.h"
-#include "net/ws_proto.h"
+#include "net/websocket_proto.h"
 
 static int failures;
 
@@ -68,45 +68,45 @@ static void test_sha1_base64(void) {
    uint8_t d[20];
    char h[41], b[64];
 
-   ws_sha1("abc", 3, d);
+   websocket_sha1("abc", 3, d);
    hex(d, 20, h);
    CHECK(strcmp(h, "a9993e364706816aba3e25717850c26c9cd0d89d") == 0);
 
-   ws_sha1("", 0, d);
+   websocket_sha1("", 0, d);
    hex(d, 20, h);
    CHECK(strcmp(h, "da39a3ee5e6b4b0d3255bfef95601890afd80709") == 0);
 
    // 56 bytes: the padding needs a second block.
    const char *s = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
-   ws_sha1(s, strlen(s), d);
+   websocket_sha1(s, strlen(s), d);
    hex(d, 20, h);
    CHECK(strcmp(h, "84983e441c3bd26ebaae4aa1f95129e5e54670f1") == 0);
 
    static uint8_t million[1000000];
    memset(million, 'a', sizeof(million));
-   ws_sha1(million, sizeof(million), d);
+   websocket_sha1(million, sizeof(million), d);
    hex(d, 20, h);
    CHECK(strcmp(h, "34aa973cd4c4daa4f61eeb2bdbad27316534016f") == 0);
 
-   CHECK(ws_base64_encode((const uint8_t *)"", 0, b) == 0 && !b[0]);
-   ws_base64_encode((const uint8_t *)"f", 1, b);
+   CHECK(websocket_base64_encode((const uint8_t *)"", 0, b) == 0 && !b[0]);
+   websocket_base64_encode((const uint8_t *)"f", 1, b);
    CHECK(strcmp(b, "Zg==") == 0);
-   ws_base64_encode((const uint8_t *)"fo", 2, b);
+   websocket_base64_encode((const uint8_t *)"fo", 2, b);
    CHECK(strcmp(b, "Zm8=") == 0);
-   ws_base64_encode((const uint8_t *)"foobar", 6, b);
+   websocket_base64_encode((const uint8_t *)"foobar", 6, b);
    CHECK(strcmp(b, "Zm9vYmFy") == 0);
 }
 
 static void test_handshake(void) {
    // RFC 6455, section 1.3.
    char accept[29];
-   ws_accept_key("dGhlIHNhbXBsZSBub25jZQ==", accept);
+   websocket_accept_key("dGhlIHNhbXBsZSBub25jZQ==", accept);
    CHECK(strcmp(accept, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") == 0);
 
    uint8_t random[16];
    memcpy(random, "the sample nonce", 16);
    char key[25];
-   ws_make_key(random, key);
+   websocket_make_key(random, key);
    CHECK(strcmp(key, "dGhlIHNhbXBsZSBub25jZQ==") == 0);
 
    net_url u;
@@ -114,15 +114,16 @@ static void test_handshake(void) {
    const char *headers[] = {"Authorization: Bearer x", NULL};
    const char *protocols[] = {"chat", "superchat", NULL};
    char req[1024];
-   int n = ws_build_request(req, sizeof(req), &u, key, headers, protocols);
+   int n =
+       websocket_build_request(req, sizeof(req), &u, key, headers, protocols);
    CHECK(n > 0);
    CHECK(strstr(req, "GET /chat HTTP/1.1\r\n") == req);
    CHECK(strstr(req, "Host: example.com:8080\r\n") != NULL);
    CHECK(strstr(req, "Sec-WebSocket-Protocol: chat, superchat\r\n") != NULL);
    CHECK(strstr(req, "Authorization: Bearer x\r\n\r\n") != NULL);
-   CHECK(ws_build_request(req, 20, &u, key, NULL, NULL) == -1);
+   CHECK(websocket_build_request(req, 20, &u, key, NULL, NULL) == -1);
    const char *evil[] = {"X: a\r\nY: b", NULL};
-   CHECK(ws_build_request(req, sizeof(req), &u, key, evil, NULL) == -1);
+   CHECK(websocket_build_request(req, sizeof(req), &u, key, evil, NULL) == -1);
 
    const char *ok = "HTTP/1.1 101 Switching Protocols\r\n"
                     "upgrade: WebSocket\r\n"
@@ -131,14 +132,14 @@ static void test_handshake(void) {
                     "\r\n\x81\x00";
    size_t used = 0;
    char err[128];
-   CHECK(ws_parse_response(ok, strlen(ok) + 2, key, &used, err, sizeof(err)) ==
-         1);
+   CHECK(websocket_parse_response(ok, strlen(ok) + 2, key, &used, err,
+                                  sizeof(err)) == 1);
    CHECK(used == strlen(ok) - 1); // the frame byte after the headers
-   CHECK(ws_parse_response(ok, 40, key, &used, err, sizeof(err)) == 0);
+   CHECK(websocket_parse_response(ok, 40, key, &used, err, sizeof(err)) == 0);
 
    const char *refused = "HTTP/1.1 403 Forbidden\r\n\r\n";
-   CHECK(ws_parse_response(refused, strlen(refused), key, &used, err,
-                           sizeof(err)) == -1);
+   CHECK(websocket_parse_response(refused, strlen(refused), key, &used, err,
+                                  sizeof(err)) == -1);
    CHECK(strstr(err, "403") != NULL);
 
    const char *bad_accept =
@@ -146,19 +147,20 @@ static void test_handshake(void) {
        "Connection: Upgrade\r\n"
        "Sec-WebSocket-Accept: AAAAAAAAAAAAAAAAAAAAAAAAAAA=\r\n"
        "\r\n";
-   CHECK(ws_parse_response(bad_accept, strlen(bad_accept), key, &used, err,
-                           sizeof(err)) == -1);
+   CHECK(websocket_parse_response(bad_accept, strlen(bad_accept), key, &used,
+                                  err, sizeof(err)) == -1);
 }
 
 static void test_utf8(void) {
-   CHECK(ws_utf8_valid((const uint8_t *)"hello", 5));
-   CHECK(ws_utf8_valid((const uint8_t *)"\xc3\xa9t\xc3\xa9", 6));
-   CHECK(ws_utf8_valid((const uint8_t *)"\xf0\x9f\x98\x80", 4));
-   CHECK(!ws_utf8_valid((const uint8_t *)"\xc3", 1));         // truncated
-   CHECK(!ws_utf8_valid((const uint8_t *)"\xc0\xaf", 2));     // overlong
-   CHECK(!ws_utf8_valid((const uint8_t *)"\xed\xa0\x80", 3)); // surrogate
-   CHECK(!ws_utf8_valid((const uint8_t *)"\xf4\x90\x80\x80", 4));
-   CHECK(!ws_utf8_valid((const uint8_t *)"\xff", 1));
+   CHECK(websocket_utf8_valid((const uint8_t *)"hello", 5));
+   CHECK(websocket_utf8_valid((const uint8_t *)"\xc3\xa9t\xc3\xa9", 6));
+   CHECK(websocket_utf8_valid((const uint8_t *)"\xf0\x9f\x98\x80", 4));
+   CHECK(!websocket_utf8_valid((const uint8_t *)"\xc3", 1));     // truncated
+   CHECK(!websocket_utf8_valid((const uint8_t *)"\xc0\xaf", 2)); // overlong
+   CHECK(
+       !websocket_utf8_valid((const uint8_t *)"\xed\xa0\x80", 3)); // surrogate
+   CHECK(!websocket_utf8_valid((const uint8_t *)"\xf4\x90\x80\x80", 4));
+   CHECK(!websocket_utf8_valid((const uint8_t *)"\xff", 1));
 }
 
 // Frames a server would send (unmasked) and a client would send (masked)
@@ -170,29 +172,29 @@ static void test_frames(void) {
       for (int server = 0; server < 2; server++) {
          size_t len = sizes[s];
          uint8_t *payload = malloc(len + 1);
-         uint8_t *frame = malloc(len + WS_FRAME_HEADER_MAX);
+         uint8_t *frame = malloc(len + WEBSOCKET_FRAME_HEADER_MAX);
          for (size_t i = 0; i < len; i++)
             payload[i] = (uint8_t)('a' + i % 26);
-         size_t n = ws_frame_encode(frame, WS_OP_TEXT, payload, len,
-                                    server ? mask : NULL);
+         size_t n = websocket_frame_encode(frame, WEBSOCKET_OP_TEXT, payload,
+                                           len, server ? mask : NULL);
          size_t expect_hdr = len < 126 ? 2 : len <= 65535 ? 4 : 10;
          CHECK(n == len + expect_hdr + (server ? 4 : 0));
 
-         ws_reader r;
-         ws_reader_init(&r, server, 1 << 20);
-         ws_event ev = {0};
+         websocket_reader r;
+         websocket_reader_init(&r, server, 1 << 20);
+         websocket_event ev = {0};
          size_t step = len > 1000 ? 4093 : 1;
          for (size_t i = 0; i < n; i += step) {
             size_t chunk = n - i < step ? n - i : step;
-            ws_reader_feed(&r, frame + i, chunk);
-            ev = ws_reader_next(&r);
+            websocket_reader_feed(&r, frame + i, chunk);
+            ev = websocket_reader_next(&r);
             if (i + chunk < n)
-               CHECK(ev.type == WS_EV_NONE);
+               CHECK(ev.type == WEBSOCKET_EV_NONE);
          }
-         CHECK(ev.type == WS_EV_TEXT);
+         CHECK(ev.type == WEBSOCKET_EV_TEXT);
          CHECK(ev.len == len && memcmp(ev.data, payload, len) == 0);
-         CHECK(ws_reader_next(&r).type == WS_EV_NONE);
-         ws_reader_free(&r);
+         CHECK(websocket_reader_next(&r).type == WEBSOCKET_EV_NONE);
+         websocket_reader_free(&r);
          free(payload);
          free(frame);
       }
@@ -203,18 +205,19 @@ static void test_fragments_and_control(void) {
    // "Hel" + ping + "lo", then a close, all in one read.
    uint8_t in[] = {0x01, 3,   'H', 'e',  'l', 0x89, 2,    'h', 'i', 0x80,
                    2,    'l', 'o', 0x88, 5,   0x03, 0xE8, 'b', 'y', 'e'};
-   ws_reader r;
-   ws_reader_init(&r, false, 1024);
-   ws_reader_feed(&r, in, sizeof(in));
-   ws_event ev = ws_reader_next(&r);
-   CHECK(ev.type == WS_EV_PING && ev.len == 2 && memcmp(ev.data, "hi", 2) == 0);
-   ev = ws_reader_next(&r);
-   CHECK(ev.type == WS_EV_TEXT && ev.len == 5 &&
+   websocket_reader r;
+   websocket_reader_init(&r, false, 1024);
+   websocket_reader_feed(&r, in, sizeof(in));
+   websocket_event ev = websocket_reader_next(&r);
+   CHECK(ev.type == WEBSOCKET_EV_PING && ev.len == 2 &&
+         memcmp(ev.data, "hi", 2) == 0);
+   ev = websocket_reader_next(&r);
+   CHECK(ev.type == WEBSOCKET_EV_TEXT && ev.len == 5 &&
          memcmp(ev.data, "Hello", 5) == 0);
-   ev = ws_reader_next(&r);
-   CHECK(ev.type == WS_EV_CLOSE && ev.code == 1000 &&
+   ev = websocket_reader_next(&r);
+   CHECK(ev.type == WEBSOCKET_EV_CLOSE && ev.code == 1000 &&
          strcmp(ev.reason, "bye") == 0);
-   ws_reader_free(&r);
+   websocket_reader_free(&r);
 
    struct {
       uint8_t bytes[8];
@@ -233,15 +236,15 @@ static void test_fragments_and_control(void) {
        {{0x82, 126, 0x10, 0x00}, 4, 1009},  // 4096 > limit
    };
    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
-      ws_reader_init(&r, false, 1024);
-      ws_reader_feed(&r, bad[i].bytes, bad[i].len);
-      ev = ws_reader_next(&r);
-      if (ev.type != WS_EV_ERROR || ev.code != bad[i].code) {
+      websocket_reader_init(&r, false, 1024);
+      websocket_reader_feed(&r, bad[i].bytes, bad[i].len);
+      ev = websocket_reader_next(&r);
+      if (ev.type != WEBSOCKET_EV_ERROR || ev.code != bad[i].code) {
          fprintf(stderr, "bad frame %zu: type %d code %d\n", i, ev.type,
                  ev.code);
          failures++;
       }
-      ws_reader_free(&r);
+      websocket_reader_free(&r);
    }
 
    uint8_t close[125];
@@ -252,9 +255,9 @@ static void test_fragments_and_control(void) {
    long_reason[123] = (char)0xc3;
    long_reason[124] = (char)0xa9;
    long_reason[199] = '\0';
-   size_t n = ws_close_payload(close, 1001, long_reason);
+   size_t n = websocket_close_payload(close, 1001, long_reason);
    CHECK(n <= 125 && close[0] == 0x03 && close[1] == 0xE9);
-   CHECK(ws_utf8_valid(close + 2, n - 2));
+   CHECK(websocket_utf8_valid(close + 2, n - 2));
 }
 
 /* HTTP */
@@ -393,12 +396,12 @@ static void test_http_body(void) {
 typedef struct {
    char log[512];
    size_t len;
-} sse_log;
+} event_source_log;
 
-static void on_sse(sse_parser *p, const char *event, const char *data, size_t len,
-                   void *user) {
+static void on_sse(event_source_parser *p, const char *event, const char *data,
+                   size_t len, void *user) {
    (void)p;
-   sse_log *l = user;
+   event_source_log *l = user;
    CHECK(data[len] == '\0');
    l->len += (size_t)snprintf(l->log + l->len, sizeof(l->log) - l->len,
                               "[%s|%s]", event, data);
@@ -418,23 +421,25 @@ static void test_sse(void) {
    size_t len = strlen(stream);
    const char *s = stream;
    for (size_t step = 1; step <= len; step++) {
-      sse_parser p;
-      sse_log l = {0};
-      sse_init(&p, &(sse_desc){.on_event = on_sse, .user_data = &l});
+      event_source_parser p;
+      event_source_log l = {0};
+      event_source_init(
+          &p, &(event_source_desc){.on_event = on_sse, .user_data = &l});
       for (size_t i = 0; i < len; i += step) {
          size_t k = len - i < step ? len - i : step;
-         CHECK(sse_feed(&p, s + i, k));
+         CHECK(event_source_feed(&p, s + i, k));
       }
       CHECK(strcmp(l.log, "[message|{\"a\":1}][update|line1\nline2]"
                           "[message|][message|[DONE]]") == 0);
-      sse_free(&p);
+      event_source_free(&p);
    }
 
-   sse_parser p;
-   sse_log l = {0};
-   sse_init(&p, &(sse_desc){.on_event = on_sse, .user_data = &l, .max = 16});
-   CHECK(!sse_feed(&p, "data: 0123456789abcdef\n", 23));
-   sse_free(&p);
+   event_source_parser p;
+   event_source_log l = {0};
+   event_source_init(&p, &(event_source_desc){
+                             .on_event = on_sse, .user_data = &l, .max = 16});
+   CHECK(!event_source_feed(&p, "data: 0123456789abcdef\n", 23));
+   event_source_free(&p);
 }
 
 int main(void) {

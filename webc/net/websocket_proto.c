@@ -1,4 +1,4 @@
-#include "ws_proto.h"
+#include "websocket_proto.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -50,9 +50,8 @@ static void sha1_block(uint32_t h[5], const uint8_t *b) {
    h[4] += e;
 }
 
-void ws_sha1(const void *data, size_t len, uint8_t out[20]) {
-   uint32_t h[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476,
-                    0xC3D2E1F0};
+void websocket_sha1(const void *data, size_t len, uint8_t out[20]) {
+   uint32_t h[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0};
    const uint8_t *p = data;
    size_t left = len;
    for (; left >= 64; left -= 64, p += 64)
@@ -77,7 +76,7 @@ void ws_sha1(const void *data, size_t len, uint8_t out[20]) {
    }
 }
 
-size_t ws_base64_encode(const uint8_t *in, size_t len, char *out) {
+size_t websocket_base64_encode(const uint8_t *in, size_t len, char *out) {
    static const char alphabet[] =
        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
    size_t n = 0;
@@ -96,17 +95,17 @@ size_t ws_base64_encode(const uint8_t *in, size_t len, char *out) {
    return n;
 }
 
-void ws_make_key(const uint8_t random[16], char key[25]) {
-   ws_base64_encode(random, 16, key);
+void websocket_make_key(const uint8_t random[16], char key[25]) {
+   websocket_base64_encode(random, 16, key);
 }
 
-void ws_accept_key(const char *key, char accept[29]) {
+void websocket_accept_key(const char *key, char accept[29]) {
    static const char guid[] = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
    char buf[128];
    int n = snprintf(buf, sizeof(buf), "%s%s", key, guid);
    uint8_t digest[20];
-   ws_sha1(buf, n > 0 ? (size_t)n : 0, digest);
-   ws_base64_encode(digest, sizeof(digest), accept);
+   websocket_sha1(buf, n > 0 ? (size_t)n : 0, digest);
+   websocket_base64_encode(digest, sizeof(digest), accept);
 }
 
 /* Handshake */
@@ -115,9 +114,9 @@ static bool has_line_break(const char *s) {
    return strpbrk(s, "\r\n") != NULL;
 }
 
-int ws_build_request(char *out, size_t cap, const net_url *u,
-                     const char *key, const char *const *headers,
-                     const char *const *protocols) {
+int websocket_build_request(char *out, size_t cap, const net_url *u,
+                            const char *key, const char *const *headers,
+                            const char *const *protocols) {
    char host[300];
    if (net_url_host_header(u, host, sizeof(host)) < 0)
       return -1;
@@ -158,7 +157,7 @@ int ws_build_request(char *out, size_t cap, const net_url *u,
 }
 
 // Case-insensitive search for a token in a header value.
-static bool ws_value_has(const char *v, size_t len, const char *token) {
+static bool websocket_value_has(const char *v, size_t len, const char *token) {
    size_t t = strlen(token);
    for (size_t i = 0; i + t <= len; i++) {
       size_t j = 0;
@@ -170,8 +169,8 @@ static bool ws_value_has(const char *v, size_t len, const char *token) {
    return false;
 }
 
-int ws_parse_response(const char *buf, size_t len, const char *key,
-                      size_t *consumed, char *err, size_t err_cap) {
+int websocket_parse_response(const char *buf, size_t len, const char *key,
+                             size_t *consumed, char *err, size_t err_cap) {
    const char *end = NULL;
    for (size_t i = 0; i + 4 <= len; i++) {
       if (memcmp(buf + i, "\r\n\r\n", 4) == 0) {
@@ -202,7 +201,7 @@ int ws_parse_response(const char *buf, size_t len, const char *key,
    }
 
    char expected[29];
-   ws_accept_key(key, expected);
+   websocket_accept_key(key, expected);
    bool upgrade = false, connection = false, accept = false;
    for (const char *line = line_end + 2; line < end;) {
       const char *eol = memchr(line, '\r', (size_t)(end - line) + 1);
@@ -215,12 +214,12 @@ int ws_parse_response(const char *buf, size_t len, const char *key,
          size_t v_len = (size_t)(eol - v);
          while (v_len && (v[v_len - 1] == ' ' || v[v_len - 1] == '\t'))
             v_len--;
-         if (name_len == 7 && ws_value_has(line, 7, "upgrade"))
-            upgrade = ws_value_has(v, v_len, "websocket");
-         else if (name_len == 10 && ws_value_has(line, 10, "connection"))
-            connection = ws_value_has(v, v_len, "upgrade");
+         if (name_len == 7 && websocket_value_has(line, 7, "upgrade"))
+            upgrade = websocket_value_has(v, v_len, "websocket");
+         else if (name_len == 10 && websocket_value_has(line, 10, "connection"))
+            connection = websocket_value_has(v, v_len, "upgrade");
          else if (name_len == 20 &&
-                  ws_value_has(line, 20, "sec-websocket-accept"))
+                  websocket_value_has(line, 20, "sec-websocket-accept"))
             accept = v_len == 28 && memcmp(v, expected, 28) == 0;
       }
       line = eol + 2;
@@ -238,8 +237,8 @@ int ws_parse_response(const char *buf, size_t len, const char *key,
 
 /* Frames */
 
-size_t ws_frame_encode(uint8_t *out, int opcode, const void *payload,
-                       size_t len, const uint8_t mask[4]) {
+size_t websocket_frame_encode(uint8_t *out, int opcode, const void *payload,
+                              size_t len, const uint8_t mask[4]) {
    size_t n = 0;
    out[n++] = (uint8_t)(0x80 | opcode);
    uint8_t mask_bit = mask ? 0x80 : 0;
@@ -264,7 +263,7 @@ size_t ws_frame_encode(uint8_t *out, int opcode, const void *payload,
    return n + len;
 }
 
-size_t ws_close_payload(uint8_t out[125], int code, const char *reason) {
+size_t websocket_close_payload(uint8_t out[125], int code, const char *reason) {
    out[0] = (uint8_t)(code >> 8);
    out[1] = (uint8_t)code;
    size_t n = reason ? strlen(reason) : 0;
@@ -279,7 +278,7 @@ size_t ws_close_payload(uint8_t out[125], int code, const char *reason) {
    return 2 + n;
 }
 
-bool ws_utf8_valid(const uint8_t *s, size_t len) {
+bool websocket_utf8_valid(const uint8_t *s, size_t len) {
    size_t i = 0;
    while (i < len) {
       uint8_t c = s[i];
@@ -315,13 +314,14 @@ bool ws_utf8_valid(const uint8_t *s, size_t len) {
    return true;
 }
 
-void ws_reader_init(ws_reader *r, bool server, size_t max_message) {
+void websocket_reader_init(websocket_reader *r, bool server,
+                           size_t max_message) {
    memset(r, 0, sizeof(*r));
    r->server = server;
    r->max_message = max_message;
 }
 
-void ws_reader_free(ws_reader *r) {
+void websocket_reader_free(websocket_reader *r) {
    free(r->in);
    free(r->msg);
    memset(r, 0, sizeof(*r));
@@ -341,7 +341,7 @@ static bool grow(uint8_t **buf, size_t *cap, size_t need) {
    return true;
 }
 
-bool ws_reader_feed(ws_reader *r, const void *data, size_t len) {
+bool websocket_reader_feed(websocket_reader *r, const void *data, size_t len) {
    if (r->in_pos) {
       memmove(r->in, r->in + r->in_pos, r->in_len - r->in_pos);
       r->in_len -= r->in_pos;
@@ -354,8 +354,9 @@ bool ws_reader_feed(ws_reader *r, const void *data, size_t len) {
    return true;
 }
 
-static ws_event reader_error(int code, const char *reason) {
-   return (ws_event){.type = WS_EV_ERROR, .code = code, .reason = reason};
+static websocket_event reader_error(int code, const char *reason) {
+   return (websocket_event){
+       .type = WEBSOCKET_EV_ERROR, .code = code, .reason = reason};
 }
 
 static bool close_code_valid(int code) {
@@ -365,7 +366,7 @@ static bool close_code_valid(int code) {
           code != 1006;
 }
 
-ws_event ws_reader_next(ws_reader *r) {
+websocket_event websocket_reader_next(websocket_reader *r) {
    if (r->msg_done) {
       r->msg_len = 0;
       r->msg_done = false;
@@ -374,7 +375,7 @@ ws_event ws_reader_next(ws_reader *r) {
       const uint8_t *p = r->in + r->in_pos;
       size_t avail = r->in_len - r->in_pos;
       if (avail < 2)
-         return (ws_event){0};
+         return (websocket_event){0};
 
       bool fin = p[0] & 0x80;
       int op = p[0] & 0x0F;
@@ -386,25 +387,26 @@ ws_event ws_reader_next(ws_reader *r) {
       if (masked != r->server)
          return reader_error(1002, masked ? "masked frame from server"
                                           : "unmasked frame from client");
-      if (op != WS_OP_CONT && op != WS_OP_TEXT && op != WS_OP_BINARY &&
-          op != WS_OP_CLOSE && op != WS_OP_PING && op != WS_OP_PONG)
+      if (op != WEBSOCKET_OP_CONT && op != WEBSOCKET_OP_TEXT &&
+          op != WEBSOCKET_OP_BINARY && op != WEBSOCKET_OP_CLOSE &&
+          op != WEBSOCKET_OP_PING && op != WEBSOCKET_OP_PONG)
          return reader_error(1002, "unknown opcode");
       bool control = op & 0x8;
       if (control && (!fin || len > 125))
          return reader_error(1002, "bad control frame");
-      if (op == WS_OP_CONT && !r->msg_op)
+      if (op == WEBSOCKET_OP_CONT && !r->msg_op)
          return reader_error(1002, "continuation without a message");
-      if ((op == WS_OP_TEXT || op == WS_OP_BINARY) && r->msg_op)
+      if ((op == WEBSOCKET_OP_TEXT || op == WEBSOCKET_OP_BINARY) && r->msg_op)
          return reader_error(1002, "new message inside a fragmented one");
 
       if (len == 126) {
          if (avail < 4)
-            return (ws_event){0};
+            return (websocket_event){0};
          len = (uint64_t)p[2] << 8 | p[3];
          hdr = 4;
       } else if (len == 127) {
          if (avail < 10)
-            return (ws_event){0};
+            return (websocket_event){0};
          len = 0;
          for (int i = 0; i < 8; i++)
             len = len << 8 | p[2 + i];
@@ -417,12 +419,12 @@ ws_event ws_reader_next(ws_reader *r) {
       uint8_t mask[4] = {0};
       if (masked) {
          if (avail < hdr + 4)
-            return (ws_event){0};
+            return (websocket_event){0};
          memcpy(mask, p + hdr, 4);
          hdr += 4;
       }
       if (avail < hdr + len)
-         return (ws_event){0};
+         return (websocket_event){0};
 
       uint8_t *payload = r->in + r->in_pos + hdr;
       if (masked) {
@@ -431,16 +433,16 @@ ws_event ws_reader_next(ws_reader *r) {
       }
       r->in_pos += hdr + (size_t)len;
 
-      ws_event ev = {.data = payload, .len = (size_t)len};
+      websocket_event ev = {.data = payload, .len = (size_t)len};
       switch (op) {
-      case WS_OP_PING:
-         ev.type = WS_EV_PING;
+      case WEBSOCKET_OP_PING:
+         ev.type = WEBSOCKET_EV_PING;
          return ev;
-      case WS_OP_PONG:
-         ev.type = WS_EV_PONG;
+      case WEBSOCKET_OP_PONG:
+         ev.type = WEBSOCKET_EV_PONG;
          return ev;
-      case WS_OP_CLOSE:
-         ev.type = WS_EV_CLOSE;
+      case WEBSOCKET_OP_CLOSE:
+         ev.type = WEBSOCKET_EV_CLOSE;
          ev.code = 1005;
          r->reason[0] = '\0';
          if (len == 1)
@@ -449,7 +451,7 @@ ws_event ws_reader_next(ws_reader *r) {
             ev.code = payload[0] << 8 | payload[1];
             if (!close_code_valid(ev.code))
                return reader_error(1002, "bad close code");
-            if (!ws_utf8_valid(payload + 2, (size_t)len - 2))
+            if (!websocket_utf8_valid(payload + 2, (size_t)len - 2))
                return reader_error(1007, "close reason is not UTF-8");
             memcpy(r->reason, payload + 2, (size_t)len - 2);
             r->reason[len - 2] = '\0';
@@ -458,11 +460,12 @@ ws_event ws_reader_next(ws_reader *r) {
          return ev;
       }
 
-      if (fin && op != WS_OP_CONT) {
+      if (fin && op != WEBSOCKET_OP_CONT) {
          // Not fragmented: hand out the payload where it lies.
-         ev.type = op == WS_OP_TEXT ? WS_EV_TEXT : WS_EV_BINARY;
+         ev.type =
+             op == WEBSOCKET_OP_TEXT ? WEBSOCKET_EV_TEXT : WEBSOCKET_EV_BINARY;
       } else {
-         if (op != WS_OP_CONT)
+         if (op != WEBSOCKET_OP_CONT)
             r->msg_op = op;
          if (!grow(&r->msg, &r->msg_cap, r->msg_len + (size_t)len + 1))
             return reader_error(1011, "out of memory");
@@ -470,13 +473,15 @@ ws_event ws_reader_next(ws_reader *r) {
          r->msg_len += (size_t)len;
          if (!fin)
             continue;
-         ev.type = r->msg_op == WS_OP_TEXT ? WS_EV_TEXT : WS_EV_BINARY;
+         ev.type = r->msg_op == WEBSOCKET_OP_TEXT ? WEBSOCKET_EV_TEXT
+                                                  : WEBSOCKET_EV_BINARY;
          ev.data = r->msg;
          ev.len = r->msg_len;
          r->msg_op = 0;
          r->msg_done = true;
       }
-      if (ev.type == WS_EV_TEXT && !ws_utf8_valid(ev.data, ev.len))
+      if (ev.type == WEBSOCKET_EV_TEXT &&
+          !websocket_utf8_valid(ev.data, ev.len))
          return reader_error(1007, "text is not UTF-8");
       return ev;
    }

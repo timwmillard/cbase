@@ -225,17 +225,17 @@ static int select_socket(net_conn *c, bool rd, bool wr, int64_t deadline) {
          tv.tv_usec = (long)(left % 1000) * 1000;
          ptv = &tv;
       }
-      fd_set rs, ws, es;
+      fd_set rs, websocket, es;
       FD_ZERO(&rs);
-      FD_ZERO(&ws);
+      FD_ZERO(&websocket);
       FD_ZERO(&es);
       FD_SET(c->wake, &rs);
       if (rd)
          FD_SET(c->sock, &rs);
       if (wr)
-         FD_SET(c->sock, &ws);
+         FD_SET(c->sock, &websocket);
       FD_SET(c->sock, &es);
-      int r = select(0, &rs, &ws, &es, ptv);
+      int r = select(0, &rs, &websocket, &es, ptv);
       if (r == SOCKET_ERROR) {
          win_error(c, "select", (DWORD)WSAGetLastError());
          return NET_ERR;
@@ -247,7 +247,7 @@ static int select_socket(net_conn *c, bool rd, bool wr, int64_t deadline) {
             continue;
          ready |= NET_WAKE;
       }
-      if (FD_ISSET(c->sock, &rs) || FD_ISSET(c->sock, &ws) ||
+      if (FD_ISSET(c->sock, &rs) || FD_ISSET(c->sock, &websocket) ||
           FD_ISSET(c->sock, &es))
          ready |= NET_READ | NET_WRITE;
       if (ready)

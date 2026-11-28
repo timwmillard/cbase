@@ -1,0 +1,45 @@
+// Builds the generated webc.h amalgamation and checks it links and runs; the
+// behaviour itself is covered by the tests against the net/ sources.
+#define WEBC_IMPLEMENTATION
+#include "webc.h"
+
+static int failures;
+
+#define CHECK(cond)                                                            \
+   do {                                                                        \
+      if (!(cond)) {                                                           \
+         fprintf(stderr, "%s:%d: CHECK(%s) failed\n", __FILE__, __LINE__,      \
+                 #cond);                                                       \
+         failures++;                                                           \
+      }                                                                        \
+   } while (0)
+
+static void on_event(event_source_parser *p, const char *event,
+                     const char *data, size_t len, void *user) {
+   (void)p;
+   int *n = user;
+   (*n)++;
+   CHECK(strcmp(event, "message") == 0);
+   CHECK(len == 2 && strcmp(data, "hi") == 0);
+}
+
+int main(void) {
+   event_source_parser p;
+   int events = 0;
+   event_source_init(
+       &p, &(event_source_desc){.on_event = on_event, .user_data = &events});
+   CHECK(event_source_feed(&p, "data: hi\n\n", 10));
+   CHECK(events == 1);
+   event_source_free(&p);
+
+   CHECK(http_start(NULL, &(http_request){.url = "not a url"}) == NULL);
+   CHECK(websocket_start(NULL, &(websocket_request){.url = "not a url"}) ==
+         NULL);
+
+   if (failures) {
+      fprintf(stderr, "%d failure(s)\n", failures);
+      return 1;
+   }
+   printf("webc.h: ok\n");
+   return 0;
+}

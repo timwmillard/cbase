@@ -1,0 +1,25 @@
+# singleh manifest: amalgamates net/ into the stb-style ../webc.h. Paths are
+# relative to webc/ (run from there: `make webc.h`). See
+# tool/singleh/singleh.c for the format.
+#
+# No outer `guard =`: the public headers carry their own guards, and the
+# internal ones land in the implementation section.
+output     = webc.h
+impl-guard = WEBC_IMPLEMENTATION
+preamble   net/webc_preamble.h
+
+declarations
+include net/net.h
+
+# A local #include is inlined once, at its first site; net_conn.h is first
+# reached from inside net_conn.c's backend #if, so list it before that.
+implementation
+include net/net_sys.c
+include net/net_url.c
+include net/net_conn.h
+include net/net_conn.c
+include net/websocket_proto.c
+include net/websocket.c
+include net/http_proto.c
+include net/http.c
+include net/event_source.c

@@ -5,7 +5,7 @@
  *
  * The clients are built on the net core (net_conn.h): Network.framework on
  * Apple, POSIX sockets + the system libssl loaded at runtime on other Unix,
- * Winsock + SChannel on Windows. See HTTP_H.md and WS_H.md.
+ * Winsock + SChannel on Windows. See HTTP_H.md and WEBSOCKET_H.md.
  *
  * Each object is configured sokol-style: fill a *_desc struct with
  * designated initialisers and pass it to the constructor. Zero fields take
@@ -77,14 +77,14 @@ const char *http_header(const http_response *res, const char *name,
 
 /* WebSocket ------------------------------------------------------------- */
 
-typedef struct ws ws;
+typedef struct websocket websocket;
 
 // What to connect to: the opening handshake.
 typedef struct {
    const char *url;              // ws:// or wss://
    const char *const *headers;   // "Name: value", NULL-terminated
    const char *const *protocols; // Sec-WebSocket-Protocol, NULL-terminated
-} ws_request;
+} websocket_request;
 
 // How to run the connection; one desc can serve many connections.
 typedef struct {
@@ -93,71 +93,75 @@ typedef struct {
    size_t max_message_size; // 0 = default (16 MiB)
 
    // Run on a network thread; on_close is always the last. All optional.
-   void (*on_open)(ws *w, void *user_data);
-   void (*on_message)(ws *w, const char *data, size_t len, bool binary,
+   void (*on_open)(websocket *w, void *user_data);
+   void (*on_message)(websocket *w, const char *data, size_t len, bool binary,
                       void *user_data);
-   void (*on_close)(ws *w, int code, const char *reason, void *user_data);
-   void (*on_error)(ws *w, const char *message, void *user_data);
+   void (*on_close)(websocket *w, int code, const char *reason,
+                    void *user_data);
+   void (*on_error)(websocket *w, const char *message, void *user_data);
    void *user_data;
-} ws_desc;
+} websocket_desc;
 
 enum {
-   WS_CLOSE_NORMAL = 1000,
-   WS_CLOSE_GOING_AWAY = 1001,
-   WS_CLOSE_PROTOCOL_ERROR = 1002,
-   WS_CLOSE_UNSUPPORTED = 1003,
-   WS_CLOSE_ABNORMAL = 1006, // never sent: the connection was lost
-   WS_CLOSE_INVALID_DATA = 1007,
-   WS_CLOSE_TOO_BIG = 1009,
+   WEBSOCKET_CLOSE_NORMAL = 1000,
+   WEBSOCKET_CLOSE_GOING_AWAY = 1001,
+   WEBSOCKET_CLOSE_PROTOCOL_ERROR = 1002,
+   WEBSOCKET_CLOSE_UNSUPPORTED = 1003,
+   WEBSOCKET_CLOSE_ABNORMAL = 1006, // never sent: the connection was lost
+   WEBSOCKET_CLOSE_INVALID_DATA = 1007,
+   WEBSOCKET_CLOSE_TOO_BIG = 1009,
 };
 
-//    ws *w = ws_start(
-//       &(ws_desc){.on_message = on_message, .on_close = on_close,
-//                  .user_data = ctx},
-//       &(ws_request){.url = "wss://example.com/socket"});
+//    websocket *w = websocket_start(
+//       &(websocket_desc){.on_message = on_message, .on_close = on_close,
+//                         .user_data = ctx},
+//       &(websocket_request){.url = "wss://example.com/socket"});
 //
 // Starts connecting on a new network thread and returns at once. desc may be
 // NULL for the defaults (and no callbacks); both are copied. NULL only for a
 // missing or bad URL or out of memory; everything else is reported through
 // the callbacks.
-ws *ws_start(const ws_desc *desc, const ws_request *req);
+websocket *websocket_start(const websocket_desc *desc,
+                           const websocket_request *req);
 
-// Thread-safe. False before on_open or after ws_close.
-bool ws_send_text(ws *w, const char *data, size_t len);
-bool ws_send_binary(ws *w, const void *data, size_t len);
+// Thread-safe. False before on_open or after websocket_close.
+bool websocket_send_text(websocket *w, const char *data, size_t len);
+bool websocket_send_binary(websocket *w, const void *data, size_t len);
 
 // Thread-safe. Starts the close handshake; on_close follows.
-void ws_close(ws *w, int code, const char *reason);
+void websocket_close(websocket *w, int code, const char *reason);
 
 // Any thread, any time, including from a callback. Closes the connection if
 // it is still open. Once it returns no callback is running and none will
 // start.
-void ws_free(ws *w);
+void websocket_free(websocket *w);
 
 /* Server-Sent Events ---------------------------------------------------- */
 
 // A text/event-stream parser without any I/O. Feed it the body bytes as they
 // arrive (e.g. from http's on_data); it calls back once per event.
 
-typedef struct sse_parser sse_parser;
+typedef struct event_source_parser event_source_parser;
 
 // event is the event: field, "message" when there was none. data is the
 // data: lines joined with "\n", NUL-terminated. Both are valid during the
 // call only.
-typedef void (*sse_event_fn)(sse_parser *p, const char *event,
-                             const char *data, size_t len, void *user_data);
+typedef void (*event_source_event_fn)(event_source_parser *p, const char *event,
+                                      const char *data, size_t len,
+                                      void *user_data);
 
-//    sse_init(&p, &(sse_desc){.on_event = on_event, .user_data = ctx});
+//    event_source_init(&p, &(event_source_desc){.on_event = on_event,
+//                                               .user_data = ctx});
 typedef struct {
-   sse_event_fn on_event; // once per event
+   event_source_event_fn on_event; // once per event
    void *user_data;
    size_t max; // the largest line or event accepted, 0 = 1 MiB
-} sse_desc;
+} event_source_desc;
 
 // Public so it can live on the stack or inside another struct; treat the
 // fields as private.
-struct sse_parser {
-   sse_event_fn on_event;
+struct event_source_parser {
+   event_source_event_fn on_event;
    void *user_data;
    size_t max; // of one line and of one event's data
    char *line;
@@ -169,10 +173,10 @@ struct sse_parser {
 };
 
 // desc may be NULL for the defaults (and no callback).
-void sse_init(sse_parser *p, const sse_desc *desc);
+void event_source_init(event_source_parser *p, const event_source_desc *desc);
 // Calls on_event for each complete event. False if a line or an event is
 // larger than max, or out of memory; the parser must not be fed again then.
-bool sse_feed(sse_parser *p, const char *in, size_t len);
-void sse_free(sse_parser *p);
+bool event_source_feed(event_source_parser *p, const char *in, size_t len);
+void event_source_free(event_source_parser *p);
 
 #endif

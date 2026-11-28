@@ -1,5 +1,5 @@
-/* Drives http.c (and sse.c) against an in-process HTTP server. The path
- * picks the answer; see respond(). Ported from ~/dev/x/chat/tests. */
+/* Drives http.c (and event_source.c) against an in-process HTTP server. The
+ * path picks the answer; see respond(). Ported from ~/dev/x/chat/tests. */
 
 #define _POSIX_C_SOURCE 200809L
 
@@ -83,7 +83,7 @@ static void respond(int fd, const char *path, const char *headers,
       SEND(fd, "0\r\n\r\n");
    } else if (strcmp(path, "/close") == 0) {
       SEND(fd, "HTTP/1.0 200 OK\r\n\r\nuntil the end");
-   } else if (strcmp(path, "/sse") == 0) {
+   } else if (strcmp(path, "/event_source") == 0) {
       SEND(fd, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
                "Transfer-Encoding: chunked\r\n\r\n");
       send_chunk(fd, ": keep-alive\n\n");
@@ -210,30 +210,32 @@ typedef struct {
    size_t body_len;
    char error[512];
    bool free_on_data;
-   sse_parser sse;
+   event_source_parser event_source;
    bool use_sse;
    char events[256];
 } result;
 
-static void on_event(sse_parser *p, const char *event, const char *data,
-                     size_t len, void *user);
+static void on_event(event_source_parser *p, const char *event,
+                     const char *data, size_t len, void *user);
 
 static void result_init(result *r) {
    memset(r, 0, sizeof(*r));
    pthread_mutex_init(&r->lock, NULL);
    pthread_cond_init(&r->cond, NULL);
-   sse_init(&r->sse, &(sse_desc){.on_event = on_event, .user_data = r});
+   event_source_init(
+       &r->event_source,
+       &(event_source_desc){.on_event = on_event, .user_data = r});
 }
 
 static void result_free(result *r) {
    free(r->body);
-   sse_free(&r->sse);
+   event_source_free(&r->event_source);
    pthread_mutex_destroy(&r->lock);
    pthread_cond_destroy(&r->cond);
 }
 
-static void on_event(sse_parser *p, const char *event, const char *data,
-                     size_t len, void *user) {
+static void on_event(event_source_parser *p, const char *event,
+                     const char *data, size_t len, void *user) {
    (void)p;
    result *r = user;
    (void)len;
@@ -264,7 +266,7 @@ static void on_data(http *h, const char *data, size_t len, void *user) {
    r->body_len += len;
    r->body[r->body_len] = '\0';
    if (r->use_sse)
-      CHECK(sse_feed(&r->sse, data, len));
+      CHECK(event_source_feed(&r->event_source, data, len));
    bool free_now = r->free_on_data;
    pthread_cond_broadcast(&r->cond);
    pthread_mutex_unlock(&r->lock);
@@ -398,7 +400,7 @@ static void test_sse_stream(void) {
    result r;
    result_init(&r);
    r.use_sse = true;
-   http *h = get("/sse", &r, NULL);
+   http *h = get("/event_source", &r, NULL);
    CHECK(wait_for(&r, false));
    CHECK(r.status == 200 && r.error[0] == '\0');
    CHECK(strcmp(r.events, "message:{\"n\":1};message:{\"n\":2};"

@@ -1,0 +1,294 @@
+# webc — the client side of a native app talking to web servers
+
+webc is for native desktop and mobile apps that replace a JavaScript client:
+the UI is drawn natively (Raven, CUI, ImGui, sokol, ...) and talks to remote
+web servers over HTTP, WebSocket and Server-Sent Events, the way a browser app
+uses `fetch`, `WebSocket` and `EventSource`. Client only — it makes requests,
+it never listens. See [ROADMAP.md](ROADMAP.md) for the scope in detail and
+what's planned.
+
+Every piece is a single stb-style header. Copy the ones you need:
+
+| Header         | What                                                     | Maintained as |
+| -------------- | -------------------------------------------------------- | ------------- |
+| `webc.h`       | HTTP/1.1, WebSocket (RFC 6455) and SSE client             | generated from `net/` |
+| `webc_mailbox.h` | mailbox: network/worker threads push, the UI thread pops | one file |
+| `webc_json.h`  | JSON parser and writer                                   | one file |
+| `webc_phx.h`   | Phoenix Channels V2 framing (needs `webc_json.h`)        | one file |
+
+The rule: a package that needs many files (platform backends, protocol code
+kept separate from I/O) lives in a directory and is amalgamated with
+`tool/singleh`; a small one is maintained directly as one file here.
+
+Each header is used the same way — declarations everywhere, and in exactly
+one C file the implementation:
+
+```c
+#define WEBC_IMPLEMENTATION        // webc.h
+#define WEBC_MAILBOX_IMPLEMENTATION  // webc_mailbox.h
+#define WEBC_JSON_IMPLEMENTATION   // webc_json.h (also needed by webc_phx.h)
+#define WEBC_PHX_IMPLEMENTATION    // webc_phx.h
+#include "webc.h"
+#include "webc_mailbox.h"
+#include "webc_phx.h"
+```
+
+## Goals
+
+- **Minimal dependencies.** A C11 compiler and the system libraries. No
+  vendored TLS, no zlib, no GPL, no `base.h`.
+- **The OS's network stack and TLS.** Certificates come from the system
+  store, so they stay up to date without the library shipping a CA bundle.
+- **One protocol implementation.** HTTP/1.1, WebSocket framing and SSE are
+  written once in portable C with no I/O; only the byte stream (TCP + TLS)
+  differs per platform.
+- **Streaming.** HTTP bodies are delivered as they arrive (e.g. LLM tokens
+  over SSE).
+- **Fits any render loop by staying out of it.** Callbacks on network
+  threads; the library never owns the app's loop.
+- **Lightweight.** About 4k lines for the network client.
+
+## Platforms
+
+| Platform        | Transport                    | TLS                                          |
+| --------------- | ---------------------------- | -------------------------------------------- |
+| macOS / iOS     | Network.framework            | Network.framework (system trust)             |
+| Linux, BSDs     | POSIX sockets + `poll`       | system `libssl` loaded at runtime (`dlopen`) |
+| Windows 8+      | Winsock + `select`           | SChannel (Windows certificate store)         |
+
+On Unix the build needs no TLS headers or library: OpenSSL 1.1, OpenSSL 3 or
+LibreSSL is found at runtime (`libssl.so.3`, `libssl.so.1.1`, ...). Set
+`NET_LIBSSL=/path/to/libssl.so` to pick one explicitly. Define
+`NET_BACKEND_UNIX` (with `WEBC_IMPLEMENTATION`) to use the POSIX backend on
+Apple systems too.
+
+Link `webc.h` with:
+
+- Apple: `-framework Network -framework Security`
+- Windows: `ws2_32 secur32 bcrypt`
+- Elsewhere: `-ldl -lpthread`
+
+`webc_mailbox.h` needs `-lpthread` outside Apple and Windows; `webc_json.h`
+needs `-lm` where libm is separate.
+
+## Conventions
+
+Every object is configured sokol-style: fill a `*_desc` struct with
+designated initialisers and pass it to the constructor. Zero fields take
+their defaults, and the desc is copied, so a compound literal is fine.
+
+Public names are short and unprefixed (`http_*`, `websocket_*`, `event_source_*`,
+`mailbox_*`, `json_*`, `phx_*`): webc is standalone within this ecosystem.
+
+| Kind                                               | Functions            |
+| -------------------------------------------------- | -------------------- |
+| Background handle (heap, runs on a network thread) | `X_start` / `X_free` |
+| Embedded value (no I/O, caller-owned storage)      | `X_init` / `X_free`  |
+
+- Background handles take two structs, `X_start(how, what)`: the `_desc` is
+  how to run it (timeouts, callbacks; reusable, NULL for the defaults) and
+  the `_request` is the target (`http_request`, `websocket_request`). Responses are
+  `_response`; a value's configuration is also a `_desc` (`event_source_desc`).
+- Callbacks take the handle first and `user_data` last.
+- Protocol actions are separate from lifetime: `websocket_close` sends a close
+  frame, `websocket_free` releases the handle.
+
+## Threads and render loops
+
+Callbacks run on a network thread (one per request/connection). `*_free` may
+be called from any thread at any time, including from inside a callback; it
+never blocks on I/O, and once it returns no callback is running and none will
+start.
+
+The UI is updated on its own thread, so each callback copies what it needs
+and hands it over:
+
+- **Raven**: `Rtask_post` the copy; Raven queues it and wakes the loop.
+- **CUI, ImGui, sokol, GLFW, ...**: push into a `mailbox` (`webc_mailbox.h`)
+  and drain it each frame. Its `wake` hook wakes a loop that sleeps
+  (`glfwPostEmptyEvent`, ...).
+
+Tag each message with a connection generation and drop stale ones when
+popping: freeing a handle stops its callbacks, but what it already queued is
+still waiting.
+
+## HTTP
+
+`http_desc` is *how* to send (timeouts, callbacks; reusable, NULL for the
+defaults), `http_request` is *what* to send.
+
+```c
+static void on_data(http *h, const char *data, size_t len, void *ud) {
+   fwrite(data, 1, len, stdout);
+}
+
+static void on_done(http *h, const char *error, void *ud) {
+   if (error)
+      fprintf(stderr, "error: %s\n", error);
+   // signal the main thread; it calls http_free(h)
+}
+
+http *h = http_start(
+   &(http_desc){.on_data = on_data, .on_done = on_done},
+   &(http_request){
+      .url = "https://example.com/",
+      .headers = (const char *[]){"Accept: text/html", NULL},
+   });
+```
+
+- `method` defaults to GET, or POST when `body` is set.
+- `on_response` runs once the head arrives; `http_header()` looks up a
+  response header (valid during that callback only).
+- A non-2xx status is not an error; `on_done`'s `error` is NULL on success.
+- Defaults: 10 s connect timeout, 120 s idle timeout.
+
+## WebSocket
+
+```c
+websocket *w = websocket_start(
+   &(websocket_desc){
+      .on_open = on_open,
+      .on_message = on_message, // (websocket *, data, len, binary, user_data)
+      .on_close = on_close,     // always the last callback
+   },
+   &(websocket_request){
+      .url = "wss://example.com/socket",
+      .protocols = (const char *[]){"chat", NULL},
+   });
+
+websocket_send_text(w, "hello", 5);   // thread-safe
+websocket_close(w, WEBSOCKET_CLOSE_NORMAL, "bye");
+```
+
+- Keepalive pings every 30 s by default (`ping_interval_ms = -1` turns it
+  off); the connection fails if nothing is received for two intervals.
+- Messages larger than `max_message_size` (default 16 MiB) close the
+  connection with 1009.
+
+## Server-Sent Events
+
+A parser without I/O; feed it body bytes, e.g. from `http`'s `on_data`:
+
+```c
+event_source_parser p;
+event_source_init(&p, &(event_source_desc){.on_event = on_event, .user_data = ctx});
+event_source_feed(&p, data, len); // calls on_event(p, event, data, len, ud) per event
+event_source_free(&p);
+```
+
+## Mailbox (`webc_mailbox.h`)
+
+```c
+static mailbox mb;
+mailbox_init(&mb, &(mailbox_desc){.wake = wake_ui}); // wake optional
+
+// any thread, e.g. a websocket on_message: copies data
+mailbox_push(&mb, MSG_TEXT, conn_gen, data, len);
+
+// the UI thread, each frame; m.data valid until the next pop
+mailbox_msg m;
+while (mailbox_pop(&mb, &m))
+   if (m.id == conn_gen)
+      handle(m.type, m.data, m.len);
+```
+
+Wakes fire on a push into an empty mailbox, so drain until `mailbox_pop`
+returns false. Free the producers before `mailbox_free`.
+
+## JSON (`webc_json.h`)
+
+```c
+json *root = json_parse(text, len);   // NULL if invalid; owns copies
+const char *msg = json_str(json_get(json_get(root, "error"), "message"));
+long long n = json_int(json_at(json_get(root, "items"), 0), -1);
+json_free(root);
+
+json_buf b = {0};                     // writer
+json_buf_raw(&b, "{\"name\":");
+json_buf_string(&b, name, strlen(name));
+json_buf_raw(&b, "}");
+if (!b.failed) websocket_send_text(w, b.data, b.len);
+json_buf_free(&b);
+```
+
+Lookups take NULL and the wrong type, so they chain; `json_str` returns ""
+and `json_num` / `json_int` a fallback. Numbers use '.' whatever the C locale.
+
+## Phoenix Channels (`webc_phx.h`)
+
+V2 JSON framing, `[join_ref, ref, topic, event, payload]`, for an Elixir
+Phoenix server (`wss://host/socket/websocket?vsn=2.0.0`). No channel state:
+the app owns refs, joins and the heartbeat.
+
+```c
+phx_msg m;
+if (phx_parse(data, len, &m)) {          // m.topic, m.event, m.payload
+   if (strcmp(phx_reply_status(&m), "ok") == 0)
+      ... phx_reply_response(&m) ...
+   phx_msg_free(&m);
+}
+
+json_buf b = {0};
+phx_write(&b, "1", "1", "room:lobby", "phx_join", "{}");
+```
+
+## Layout
+
+```
+README.md, ROADMAP.md
+Makefile            make (regenerate webc.h), make test / tsan / asan, check-h
+webc.h              generated from net/ — never edit
+webc_mailbox.h        mailbox
+webc_json.h         JSON
+webc_phx.h          Phoenix Channels framing
+tests/              tests for the single-file headers
+net/                the sources of webc.h:
+  net.h               the public API: http, websocket and event_source
+  net_sys.h/.c        mutexes, threads, monotonic clock, random bytes
+  net_url.h/.c        http:// https:// ws:// wss:// URL parsing
+  net_conn.h          the core: one TCP or TLS byte stream (internal)
+  net_conn.c          picks the backend below
+  net_conn_apple.c    Network.framework
+  net_conn_unix.c     POSIX sockets + poll; libssl loaded at runtime
+  net_conn_win32.c    Winsock + SChannel
+  http.c              HTTP/1.1 client
+  http_proto.h/.c     request building, response head, body decoding (no I/O)
+  websocket.c                WebSocket client
+  websocket_proto.h/.c       RFC 6455 handshake, framing, SHA-1, base64 (no I/O)
+  event_source.c               Server-Sent Events parser (no I/O)
+  webc.manifest       singleh manifest: these files -> ../webc.h
+  webc_preamble.h     the generated header's top comment and feature macros
+  tests/              protocol, http and websocket tests; webc.h smoke test
+```
+
+In `net/`, only `net.h` is public. The core (`net_conn.h`) is a
+blocking-style byte stream driven by one network thread, with
+`net_conn_wake` / `net_conn_cancel` as the only calls other threads may make.
+
+## Generating webc.h
+
+`webc.h` is generated from `net/` with `tool/singleh`: run `make` here. Edit
+the sources, never the generated header, and commit the regenerated header
+with the change; `make check-h` fails if it is stale. The amalgamation is
+described by `net/webc.manifest` and `net/webc_preamble.h`, which sets the
+feature macros ahead of the hoisted system headers.
+
+## Tests
+
+`make test` runs everything: a smoke test of the generated `webc.h` (on macOS
+also with `NET_BACKEND_UNIX`), the single-file header tests in `tests/`, then
+`net/tests/` — the protocol tests and http/websocket against in-process servers on
+127.0.0.1 (about 15 s, no outside network). `make tsan` and `make asan` run
+the same under the sanitizers.
+
+## Status
+
+Imported from `~/dev/x/chat/src/net` (also used by the wobble client), with
+the naming changes above applied; the API is no longer source-compatible
+with those copies: `ws_*` → `websocket_*` and `sse_*` → `event_source_*`
+(so the short names can't clash with an app's), `ws_connect(desc)` →
+`websocket_start(desc, req)`, `http_start(desc, req)`, and the SSE callback
+takes the parser. `webc_json.h`
+and `webc_phx.h` are ported from wobble without `base.h`. See
+[ROADMAP.md](ROADMAP.md) for the remaining interface changes and missing
+features.

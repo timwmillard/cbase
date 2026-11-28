@@ -1,5 +1,5 @@
-/* Drives ws.c and the platform backend against an in-process ws:// server
- * built on ws_proto.c. The URL path picks how the server behaves:
+/* Drives websocket.c and the platform backend against an in-process ws://
+ * server built on websocket_proto.c. The URL path picks how the server behaves:
  *
  *   /echo    echoes text and binary; some text messages are commands, see
  *            echo_command()
@@ -9,7 +9,7 @@
  *   /silent  completes the handshake, then reads and ignores everything:
  *            no pongs, no answer to a close
  *
- * Grown from ~/dev/x/chat/tests/ws_echo_test.c.
+ * Grown from ~/dev/x/chat/tests/websocket_echo_test.c.
  */
 
 #define _POSIX_C_SOURCE 200809L
@@ -29,7 +29,7 @@
 #include <unistd.h>
 
 #include "net/net.h"
-#include "net/ws_proto.h"
+#include "net/websocket_proto.h"
 
 static int failures;
 
@@ -70,14 +70,15 @@ static bool send_all(int fd, const void *data, size_t len) {
 }
 
 static bool send_frame(int fd, int op, const void *data, size_t len) {
-   uint8_t *frame = malloc(len + WS_FRAME_HEADER_MAX);
-   size_t n = ws_frame_encode(frame, op, data, len, NULL);
+   uint8_t *frame = malloc(len + WEBSOCKET_FRAME_HEADER_MAX);
+   size_t n = websocket_frame_encode(frame, op, data, len, NULL);
    bool ok = send_all(fd, frame, n);
    free(frame);
    return ok;
 }
 
-// A frame ws_frame_encode can't make: fin may be false. Payload < 126 bytes.
+// A frame websocket_frame_encode can't make: fin may be false. Payload < 126
+// bytes.
 static bool send_raw_frame(int fd, bool fin, int op, const char *s) {
    uint8_t frame[128];
    size_t len = strlen(s);
@@ -88,13 +89,13 @@ static bool send_raw_frame(int fd, bool fin, int op, const char *s) {
 }
 
 static bool send_text(int fd, const char *s) {
-   return send_frame(fd, WS_OP_TEXT, s, strlen(s));
+   return send_frame(fd, WEBSOCKET_OP_TEXT, s, strlen(s));
 }
 
 static bool send_close(int fd, int code, const char *reason) {
    uint8_t payload[125];
-   size_t m = code == 1005 ? 0 : ws_close_payload(payload, code, reason);
-   return send_frame(fd, WS_OP_CLOSE, payload, m);
+   size_t m = code == 1005 ? 0 : websocket_close_payload(payload, code, reason);
+   return send_frame(fd, WEBSOCKET_OP_CLOSE, payload, m);
 }
 
 // The value of a request header, "" when missing.
@@ -117,7 +118,7 @@ static void header(const char *req, const char *name, char *out, size_t cap) {
 typedef struct {
    int fd;
    char req[8192];
-   ws_reader r;
+   websocket_reader r;
    // /sink
    size_t bytes;
    int msgs, last_seq[8];
@@ -138,17 +139,17 @@ static bool echo_command(conn *c, const char *s, size_t len) {
       return false; // no close frame
    } else if (strcmp(cmd, "ping-me") == 0) {
       snprintf(c->want_pong, sizeof(c->want_pong), "p-42");
-      send_frame(c->fd, WS_OP_PING, "p-42", 4);
+      send_frame(c->fd, WEBSOCKET_OP_PING, "p-42", 4);
    } else if (strcmp(cmd, "fragments") == 0) {
       // "hello" in three pieces with a ping in the middle.
-      send_raw_frame(c->fd, false, WS_OP_TEXT, "he");
-      send_raw_frame(c->fd, true, WS_OP_PING, "mid");
-      send_raw_frame(c->fd, false, WS_OP_CONT, "ll");
-      send_raw_frame(c->fd, true, WS_OP_CONT, "o");
+      send_raw_frame(c->fd, false, WEBSOCKET_OP_TEXT, "he");
+      send_raw_frame(c->fd, true, WEBSOCKET_OP_PING, "mid");
+      send_raw_frame(c->fd, false, WEBSOCKET_OP_CONT, "ll");
+      send_raw_frame(c->fd, true, WEBSOCKET_OP_CONT, "o");
    } else if (strncmp(cmd, "big:", 4) == 0) {
       size_t n = (size_t)strtoul(cmd + 4, NULL, 10);
       uint8_t *data = calloc(1, n);
-      send_frame(c->fd, WS_OP_BINARY, data, n);
+      send_frame(c->fd, WEBSOCKET_OP_BINARY, data, n);
       free(data);
    } else if (strcmp(cmd, "headers") == 0) {
       char x[128], proto[128], out[300];
@@ -157,17 +158,17 @@ static bool echo_command(conn *c, const char *s, size_t len) {
       snprintf(out, sizeof(out), "x=%s proto=%s", x, proto);
       send_text(c->fd, out);
    } else if (strcmp(cmd, "bad-utf8") == 0) {
-      send_frame(c->fd, WS_OP_TEXT, "\xff\xfe", 2);
+      send_frame(c->fd, WEBSOCKET_OP_TEXT, "\xff\xfe", 2);
    } else {
-      send_frame(c->fd, WS_OP_TEXT, s, len);
+      send_frame(c->fd, WEBSOCKET_OP_TEXT, s, len);
    }
    return true;
 }
 
 // /sink: text "s<sender>:<seq>" checks each sender's order; "done" answers.
-static void sink_message(conn *c, const ws_event *ev) {
+static void sink_message(conn *c, const websocket_event *ev) {
    c->msgs++;
-   if (ev->type == WS_EV_BINARY) {
+   if (ev->type == WEBSOCKET_EV_BINARY) {
       c->bytes += ev->len;
       return;
    }
@@ -214,11 +215,11 @@ static void serve(conn *c) {
    header(c->req, "Sec-WebSocket-Key", key, sizeof(key));
    header(c->req, "Sec-WebSocket-Protocol", proto, sizeof(proto));
    proto[strcspn(proto, ", ")] = '\0'; // pick the first one offered
-   ws_accept_key(key, accept);
+   websocket_accept_key(key, accept);
    char proto_line[160] = "";
    if (proto[0])
-      snprintf(proto_line, sizeof(proto_line),
-               "Sec-WebSocket-Protocol: %s\r\n", proto);
+      snprintf(proto_line, sizeof(proto_line), "Sec-WebSocket-Protocol: %s\r\n",
+               proto);
    int n = snprintf(resp, sizeof(resp),
                     "HTTP/1.1 101 Switching Protocols\r\n"
                     "Upgrade: websocket\r\n"
@@ -237,25 +238,25 @@ static void serve(conn *c) {
          c->last_seq[i] = -1;
    }
 
-   ws_reader_init(&c->r, true, 64u << 20);
+   websocket_reader_init(&c->r, true, 64u << 20);
    size_t used = (size_t)(end + 4 - c->req);
-   ws_reader_feed(&c->r, c->req + used, len - used);
+   websocket_reader_feed(&c->r, c->req + used, len - used);
    uint8_t *buf = malloc(1 << 16);
    for (bool done = false; !done;) {
       for (;;) {
-         ws_event ev = ws_reader_next(&c->r);
-         if (ev.type == WS_EV_NONE || silent)
+         websocket_event ev = websocket_reader_next(&c->r);
+         if (ev.type == WEBSOCKET_EV_NONE || silent)
             break;
-         if (ev.type == WS_EV_TEXT || ev.type == WS_EV_BINARY) {
+         if (ev.type == WEBSOCKET_EV_TEXT || ev.type == WEBSOCKET_EV_BINARY) {
             if (sink)
                sink_message(c, &ev);
-            else if (echo && ev.type == WS_EV_TEXT)
+            else if (echo && ev.type == WEBSOCKET_EV_TEXT)
                done = !echo_command(c, (const char *)ev.data, ev.len);
             else
-               send_frame(c->fd, WS_OP_BINARY, ev.data, ev.len);
-         } else if (ev.type == WS_EV_PING) {
-            send_frame(c->fd, WS_OP_PONG, ev.data, ev.len);
-         } else if (ev.type == WS_EV_PONG) {
+               send_frame(c->fd, WEBSOCKET_OP_BINARY, ev.data, ev.len);
+         } else if (ev.type == WEBSOCKET_EV_PING) {
+            send_frame(c->fd, WEBSOCKET_OP_PONG, ev.data, ev.len);
+         } else if (ev.type == WEBSOCKET_EV_PONG) {
             char got[16];
             snprintf(got, sizeof(got), "%.*s", (int)ev.len,
                      (const char *)ev.data);
@@ -265,10 +266,10 @@ static void serve(conn *c) {
                send_text(c->fd, out);
                c->want_pong[0] = '\0';
             }
-         } else if (ev.type == WS_EV_CLOSE) {
+         } else if (ev.type == WEBSOCKET_EV_CLOSE) {
             send_close(c->fd, ev.code, ev.reason);
             done = true;
-         } else if (ev.type == WS_EV_ERROR) {
+         } else if (ev.type == WEBSOCKET_EV_ERROR) {
             fprintf(stderr, "server: %s\n", ev.reason);
             done = true;
          }
@@ -282,10 +283,10 @@ static void serve(conn *c) {
          break;
       if (silent)
          continue;
-      ws_reader_feed(&c->r, buf, (size_t)got);
+      websocket_reader_feed(&c->r, buf, (size_t)got);
    }
    free(buf);
-   ws_reader_free(&c->r);
+   websocket_reader_free(&c->r);
 }
 
 static void *conn_thread(void *arg) {
@@ -367,7 +368,7 @@ typedef struct {
    int64_t closed_at;
 } client;
 
-static void on_open(ws *w, void *user) {
+static void on_open(websocket *w, void *user) {
    (void)w;
    client *c = user;
    pthread_mutex_lock(&c->m);
@@ -378,7 +379,7 @@ static void on_open(ws *w, void *user) {
    pthread_mutex_unlock(&c->m);
 }
 
-static void on_message(ws *w, const char *data, size_t len, bool binary,
+static void on_message(websocket *w, const char *data, size_t len, bool binary,
                        void *user) {
    client *c = user;
    pthread_mutex_lock(&c->m);
@@ -395,10 +396,10 @@ static void on_message(ws *w, const char *data, size_t len, bool binary,
    pthread_cond_broadcast(&c->c);
    pthread_mutex_unlock(&c->m);
    if (free_now)
-      ws_free(w); // from inside a callback: on_close must not follow
+      websocket_free(w); // from inside a callback: on_close must not follow
 }
 
-static void on_error(ws *w, const char *message, void *user) {
+static void on_error(websocket *w, const char *message, void *user) {
    (void)w;
    client *c = user;
    pthread_mutex_lock(&c->m);
@@ -409,7 +410,7 @@ static void on_error(ws *w, const char *message, void *user) {
    pthread_mutex_unlock(&c->m);
 }
 
-static void on_close(ws *w, int code, const char *reason, void *user) {
+static void on_close(websocket *w, int code, const char *reason, void *user) {
    client *c = user;
    pthread_mutex_lock(&c->m);
    if (c->closed)
@@ -422,14 +423,14 @@ static void on_close(ws *w, int code, const char *reason, void *user) {
    pthread_cond_broadcast(&c->c);
    pthread_mutex_unlock(&c->m);
    if (free_now)
-      ws_free(w);
+      websocket_free(w);
 }
 
-static ws_desc client_desc(client *c) {
+static websocket_desc client_desc(client *c) {
    memset(c, 0, sizeof(*c));
    pthread_mutex_init(&c->m, NULL);
    pthread_cond_init(&c->c, NULL);
-   return (ws_desc){
+   return (websocket_desc){
        .on_open = on_open,
        .on_message = on_message,
        .on_close = on_close,
@@ -444,10 +445,10 @@ static void client_free(client *c) {
    pthread_cond_destroy(&c->c);
 }
 
-static ws *open_to(ws_desc d, const char *path) {
+static websocket *open_to(websocket_desc d, const char *path) {
    char url[64];
    url_for(url, sizeof(url), path);
-   ws *w = ws_start(&d, &(ws_request){.url = url});
+   websocket *w = websocket_start(&d, &(websocket_request){.url = url});
    CHECK(w != NULL);
    return w;
 }
@@ -483,16 +484,16 @@ static bool last_is(client *c, const char *s) {
    return same;
 }
 
-// Takes 200 ms: checks that no callback ran after ws_free returned.
+// Takes 200 ms: checks that no callback ran after websocket_free returned.
 static void check_quiet_after_free(client *c) {
    pthread_mutex_lock(&c->m);
-   int before = c->messages + c->errors + (c->closed ? 1 : 0) +
-                (c->opened ? 1 : 0);
+   int before =
+       c->messages + c->errors + (c->closed ? 1 : 0) + (c->opened ? 1 : 0);
    pthread_mutex_unlock(&c->m);
    sleep_ms(200);
    pthread_mutex_lock(&c->m);
-   int after = c->messages + c->errors + (c->closed ? 1 : 0) +
-               (c->opened ? 1 : 0);
+   int after =
+       c->messages + c->errors + (c->closed ? 1 : 0) + (c->opened ? 1 : 0);
    pthread_mutex_unlock(&c->m);
    CHECK(before == after);
 }
@@ -500,33 +501,35 @@ static void check_quiet_after_free(client *c) {
 /* Tests */
 
 static void test_bad_args(void) {
-   CHECK(ws_start(NULL, NULL) == NULL);
-   CHECK(ws_start(NULL, &(ws_request){.url = "http://example.com"}) == NULL);
-   CHECK(ws_start(NULL, &(ws_request){.url = "ws://"}) == NULL);
-   CHECK(ws_start(NULL, &(ws_request){0}) == NULL);
-   CHECK(ws_start(&(ws_desc){0}, &(ws_request){.url = "not a url"}) == NULL);
+   CHECK(websocket_start(NULL, NULL) == NULL);
+   CHECK(websocket_start(
+             NULL, &(websocket_request){.url = "http://example.com"}) == NULL);
+   CHECK(websocket_start(NULL, &(websocket_request){.url = "ws://"}) == NULL);
+   CHECK(websocket_start(NULL, &(websocket_request){0}) == NULL);
+   CHECK(websocket_start(&(websocket_desc){0},
+                         &(websocket_request){.url = "not a url"}) == NULL);
 
    // A NULL desc is the defaults with no callbacks: still connects and frees.
    char url[64];
    url_for(url, sizeof(url), "/echo");
-   ws *w = ws_start(NULL, &(ws_request){.url = url});
+   websocket *w = websocket_start(NULL, &(websocket_request){.url = url});
    CHECK(w != NULL);
    sleep_ms(50);
-   ws_free(w);
-   ws_free(NULL);
+   websocket_free(w);
+   websocket_free(NULL);
 }
 
 static void test_echo(void) {
    client c;
-   ws *w = open_to(client_desc(&c), "/echo");
+   websocket *w = open_to(client_desc(&c), "/echo");
    WAIT(&c, c.opened || c.closed);
    CHECK(c.opened);
 
-   CHECK(ws_send_text(w, "hello", 5));
+   CHECK(websocket_send_text(w, "hello", 5));
    WAIT(&c, c.messages == 1);
    CHECK(c.msg_len == 5 && !c.msg_binary && last_is(&c, "hello"));
 
-   CHECK(ws_send_text(w, "", 0));
+   CHECK(websocket_send_text(w, "", 0));
    WAIT(&c, c.messages == 2);
    CHECK(c.msg_len == 0 && !c.msg_binary);
 
@@ -534,7 +537,7 @@ static void test_echo(void) {
    uint8_t *data = malloc(big);
    for (size_t i = 0; i < big; i++)
       data[i] = (uint8_t)(i * 7);
-   CHECK(ws_send_binary(w, data, big));
+   CHECK(websocket_send_binary(w, data, big));
    WAIT(&c, c.messages == 3);
    CHECK(c.msg_len == big && c.msg_binary && memcmp(c.msg, data, big) == 0);
    free(data);
@@ -542,65 +545,66 @@ static void test_echo(void) {
    for (int i = 0; i < 100; i++) {
       char m[16];
       int n = snprintf(m, sizeof(m), "m%d", i);
-      CHECK(ws_send_text(w, m, (size_t)n));
+      CHECK(websocket_send_text(w, m, (size_t)n));
    }
    WAIT(&c, c.messages == 103);
    CHECK(last_is(&c, "m99"));
 
-   ws_close(w, WS_CLOSE_NORMAL, "done");
-   CHECK(!ws_send_text(w, "late", 4));
-   ws_close(w, 4999, "twice"); // ignored
+   websocket_close(w, WEBSOCKET_CLOSE_NORMAL, "done");
+   CHECK(!websocket_send_text(w, "late", 4));
+   websocket_close(w, 4999, "twice"); // ignored
    WAIT(&c, c.closed);
-   CHECK(c.close_code == WS_CLOSE_NORMAL);
+   CHECK(c.close_code == WEBSOCKET_CLOSE_NORMAL);
    CHECK(strcmp(c.reason, "done") == 0);
    CHECK(c.errors == 0);
    if (c.error[0])
       fprintf(stderr, "  error: %s\n", c.error);
-   CHECK(!ws_send_text(w, "after close", 11));
-   ws_free(w);
+   CHECK(!websocket_send_text(w, "after close", 11));
+   websocket_free(w);
    CHECK(c.callbacks_after_close == 0);
    client_free(&c);
 }
 
 static void test_headers_and_protocols(void) {
    client c;
-   ws_desc d = client_desc(&c);
+   websocket_desc d = client_desc(&c);
    char url[64];
    url_for(url, sizeof(url), "/echo");
-   ws *w = ws_start(&d, &(ws_request){
-                            .url = url,
-                            .headers = (const char *[]){"X-Test: abc", NULL},
-                            .protocols = (const char *[]){"v2", "v1", NULL},
-                        });
+   websocket *w =
+       websocket_start(&d, &(websocket_request){
+                               .url = url,
+                               .headers = (const char *[]){"X-Test: abc", NULL},
+                               .protocols = (const char *[]){"v2", "v1", NULL},
+                           });
    WAIT(&c, c.opened || c.closed);
-   CHECK(ws_send_text(w, "headers", 7));
+   CHECK(websocket_send_text(w, "headers", 7));
    WAIT(&c, c.messages == 1);
    CHECK(last_is(&c, "x=abc proto=v2, v1"));
-   ws_free(w);
+   websocket_free(w);
    client_free(&c);
 
    // A header with a line break would inject headers: refused.
    d = client_desc(&c);
-   w = ws_start(&d, &(ws_request){
-                        .url = url,
-                        .headers = (const char *[]){"X-Test: a\r\nEvil: 1",
-                                                    NULL},
-                    });
+   w = websocket_start(
+       &d, &(websocket_request){
+               .url = url,
+               .headers = (const char *[]){"X-Test: a\r\nEvil: 1", NULL},
+           });
    if (w) {
       WAIT(&c, c.closed);
       CHECK(!c.opened && c.errors == 1);
-      ws_free(w);
+      websocket_free(w);
    }
    client_free(&c);
 }
 
 static void test_server_close(void) {
    client c;
-   ws_desc d = client_desc(&c);
-   c.free_on_close = true; // ws_free from inside on_close
-   ws *w = open_to(d, "/echo");
+   websocket_desc d = client_desc(&c);
+   c.free_on_close = true; // websocket_free from inside on_close
+   websocket *w = open_to(d, "/echo");
    WAIT(&c, c.opened);
-   CHECK(ws_send_text(w, "close-me", 8));
+   CHECK(websocket_send_text(w, "close-me", 8));
    WAIT(&c, c.closed);
    CHECK(c.close_code == 4000);
    CHECK(strcmp(c.reason, "bye") == 0);
@@ -612,22 +616,22 @@ static void test_server_close(void) {
    d = client_desc(&c);
    w = open_to(d, "/echo");
    WAIT(&c, c.opened);
-   CHECK(ws_send_text(w, "close-empty", 11));
+   CHECK(websocket_send_text(w, "close-empty", 11));
    WAIT(&c, c.closed);
    CHECK(c.close_code == 1005 && c.errors == 0);
-   ws_free(w);
+   websocket_free(w);
    client_free(&c);
 }
 
 static void test_server_drops(void) {
    client c;
-   ws *w = open_to(client_desc(&c), "/echo");
+   websocket *w = open_to(client_desc(&c), "/echo");
    WAIT(&c, c.opened);
-   CHECK(ws_send_text(w, "drop-me", 7));
+   CHECK(websocket_send_text(w, "drop-me", 7));
    WAIT(&c, c.closed);
-   CHECK(c.close_code == WS_CLOSE_ABNORMAL);
+   CHECK(c.close_code == WEBSOCKET_CLOSE_ABNORMAL);
    CHECK(c.errors == 1 && strstr(c.error, "closed by server") != NULL);
-   ws_free(w);
+   websocket_free(w);
    client_free(&c);
 }
 
@@ -635,49 +639,50 @@ static void test_refused(void) {
    char url[64];
    snprintf(url, sizeof(url), "ws://127.0.0.1:%d/", closed_port());
    client c;
-   ws_desc d = client_desc(&c);
+   websocket_desc d = client_desc(&c);
    d.connect_timeout_ms = 3000;
-   ws *w = ws_start(&d, &(ws_request){.url = url});
+   websocket *w = websocket_start(&d, &(websocket_request){.url = url});
    WAIT(&c, c.closed);
    CHECK(!c.opened);
-   CHECK(c.close_code == WS_CLOSE_ABNORMAL);
+   CHECK(c.close_code == WEBSOCKET_CLOSE_ABNORMAL);
    CHECK(c.errors == 1);
-   ws_free(w);
+   websocket_free(w);
    client_free(&c);
 }
 
 static void test_handshake_timeout(void) {
    client c;
-   ws_desc d = client_desc(&c);
+   websocket_desc d = client_desc(&c);
    d.connect_timeout_ms = 300;
    int64_t start = now_ms();
-   ws *w = open_to(d, "/hang");
+   websocket *w = open_to(d, "/hang");
    WAIT(&c, c.closed);
    int64_t took = now_ms() - start;
    CHECK(!c.opened && c.errors == 1);
-   CHECK(c.close_code == WS_CLOSE_ABNORMAL);
+   CHECK(c.close_code == WEBSOCKET_CLOSE_ABNORMAL);
    CHECK(took >= 250 && took < 3000);
-   ws_free(w);
+   websocket_free(w);
    client_free(&c);
 }
 
 static void test_free_while_open(void) {
    client c;
-   ws *w = open_to(client_desc(&c), "/echo");
+   websocket *w = open_to(client_desc(&c), "/echo");
    WAIT(&c, c.opened);
-   ws_free(w);
+   websocket_free(w);
    check_quiet_after_free(&c);
    client_free(&c);
 }
 
 static void test_free_in_on_message(void) {
    client c;
-   ws_desc d = client_desc(&c);
+   websocket_desc d = client_desc(&c);
    c.free_on_message = true;
-   ws *w = open_to(d, "/echo");
+   websocket *w = open_to(d, "/echo");
    WAIT(&c, c.opened);
-   CHECK(ws_send_text(w, "one", 3));
-   CHECK(ws_send_text(w, "two", 3)); // may or may not arrive; never after free
+   CHECK(websocket_send_text(w, "one", 3));
+   CHECK(websocket_send_text(w, "two",
+                             3)); // may or may not arrive; never after free
    WAIT(&c, c.messages >= 1);
    sleep_ms(200);
    pthread_mutex_lock(&c.m);
@@ -688,10 +693,10 @@ static void test_free_in_on_message(void) {
 
 static void test_free_while_connecting(void) {
    client c;
-   ws *w = open_to(client_desc(&c), "/hang");
+   websocket *w = open_to(client_desc(&c), "/hang");
    sleep_ms(50); // connected, waiting for the handshake answer
    int64_t start = now_ms();
-   ws_free(w);
+   websocket_free(w);
    CHECK(now_ms() - start < 500);
    check_quiet_after_free(&c);
    CHECK(!c.opened && !c.closed && c.errors == 0);
@@ -700,68 +705,68 @@ static void test_free_while_connecting(void) {
 
 static void test_close_while_connecting(void) {
    client c;
-   ws *w = open_to(client_desc(&c), "/hang");
+   websocket *w = open_to(client_desc(&c), "/hang");
    sleep_ms(50);
-   CHECK(!ws_send_text(w, "too early", 9));
+   CHECK(!websocket_send_text(w, "too early", 9));
    int64_t start = now_ms();
-   ws_close(w, 4001, "never mind");
+   websocket_close(w, 4001, "never mind");
    WAIT(&c, c.closed);
    CHECK(now_ms() - start < 1000);
    CHECK(!c.opened && c.errors == 0); // cancelled, not failed
    CHECK(c.close_code == 4001 && strcmp(c.reason, "never mind") == 0);
-   ws_free(w);
+   websocket_free(w);
    client_free(&c);
 }
 
 static void test_server_ping(void) {
    client c;
-   ws *w = open_to(client_desc(&c), "/echo");
+   websocket *w = open_to(client_desc(&c), "/echo");
    WAIT(&c, c.opened);
-   CHECK(ws_send_text(w, "ping-me", 7));
+   CHECK(websocket_send_text(w, "ping-me", 7));
    WAIT(&c, c.messages == 1);
    CHECK(last_is(&c, "pong:p-42"));
-   ws_free(w);
+   websocket_free(w);
    client_free(&c);
 }
 
 static void test_fragments(void) {
    client c;
-   ws *w = open_to(client_desc(&c), "/echo");
+   websocket *w = open_to(client_desc(&c), "/echo");
    WAIT(&c, c.opened);
-   CHECK(ws_send_text(w, "fragments", 9));
+   CHECK(websocket_send_text(w, "fragments", 9));
    WAIT(&c, c.messages == 1);
    CHECK(last_is(&c, "hello") && !c.msg_binary);
-   ws_close(w, WS_CLOSE_NORMAL, NULL);
+   websocket_close(w, WEBSOCKET_CLOSE_NORMAL, NULL);
    WAIT(&c, c.closed);
    CHECK(c.errors == 0);
-   ws_free(w);
+   websocket_free(w);
    client_free(&c);
 }
 
 static void test_protocol_errors(void) {
    client c;
-   ws_desc d = client_desc(&c);
+   websocket_desc d = client_desc(&c);
    d.max_message_size = 1024;
-   ws *w = open_to(d, "/echo");
+   websocket *w = open_to(d, "/echo");
    WAIT(&c, c.opened);
-   CHECK(ws_send_text(w, "big:1000", 8));
+   CHECK(websocket_send_text(w, "big:1000", 8));
    WAIT(&c, c.messages == 1);
    CHECK(c.msg_len == 1000);
-   CHECK(ws_send_text(w, "big:2000", 8));
+   CHECK(websocket_send_text(w, "big:2000", 8));
    WAIT(&c, c.closed);
    CHECK(c.messages == 1 && c.errors == 1);
-   CHECK(c.close_code == WS_CLOSE_TOO_BIG);
-   ws_free(w);
+   CHECK(c.close_code == WEBSOCKET_CLOSE_TOO_BIG);
+   websocket_free(w);
    client_free(&c);
 
    d = client_desc(&c);
    w = open_to(d, "/echo");
    WAIT(&c, c.opened);
-   CHECK(ws_send_text(w, "bad-utf8", 8));
+   CHECK(websocket_send_text(w, "bad-utf8", 8));
    WAIT(&c, c.closed);
    CHECK(c.messages == 0 && c.errors == 1);
-   CHECK(c.close_code == WS_CLOSE_INVALID_DATA);
-   ws_free(w);
+   CHECK(c.close_code == WEBSOCKET_CLOSE_INVALID_DATA);
+   websocket_free(w);
    client_free(&c);
 }
 
@@ -775,14 +780,14 @@ static void test_queued_during_write(void) {
    uint8_t *data = calloc(1, big);
    for (size_t k = 0; k < sizeof(delays) / sizeof(delays[0]); k++) {
       client c;
-      ws_desc d = client_desc(&c);
+      websocket_desc d = client_desc(&c);
       d.ping_interval_ms = -1;
-      ws *w = open_to(d, "/sink");
+      websocket *w = open_to(d, "/sink");
       WAIT(&c, c.opened);
       int64_t start = now_ms();
-      CHECK(ws_send_binary(w, data, big));
+      CHECK(websocket_send_binary(w, data, big));
       sleep_ms(delays[k]);
-      CHECK(ws_send_text(w, "done", 4));
+      CHECK(websocket_send_text(w, "done", 4));
       WAIT_FOR(&c, 5, c.messages == 1 || c.closed);
       char want[64];
       snprintf(want, sizeof(want), "bytes=%zu msgs=1 order=ok", big);
@@ -791,18 +796,18 @@ static void test_queued_during_write(void) {
       if (took > 3000)
          fprintf(stderr, "  delay %d ms: answer took %lld ms\n", delays[k],
                  (long long)took);
-      ws_free(w);
+      websocket_free(w);
       client_free(&c);
    }
    free(data);
 }
 
-// ws_send_* from several threads at once, while the queue is backed up: every
-// message arrives once, each thread's in the order it sent them.
+// websocket_send_* from several threads at once, while the queue is backed up:
+// every message arrives once, each thread's in the order it sent them.
 enum { SENDERS = 4, PER_SENDER = 500 };
 
 typedef struct {
-   ws *w;
+   websocket *w;
    int id;
    int failed;
 } sender;
@@ -813,9 +818,9 @@ static void *send_many(void *arg) {
    for (int i = 0; i < PER_SENDER; i++) {
       char m[32];
       int n = snprintf(m, sizeof(m), "s%d:%d", s->id, i);
-      if (!ws_send_text(s->w, m, (size_t)n))
+      if (!websocket_send_text(s->w, m, (size_t)n))
          s->failed++;
-      if (i % 50 == 0 && !ws_send_binary(s->w, chunk, sizeof(chunk)))
+      if (i % 50 == 0 && !websocket_send_binary(s->w, chunk, sizeof(chunk)))
          s->failed++;
    }
    return NULL;
@@ -823,9 +828,9 @@ static void *send_many(void *arg) {
 
 static void test_concurrent_senders(void) {
    client c;
-   ws_desc d = client_desc(&c);
+   websocket_desc d = client_desc(&c);
    d.ping_interval_ms = -1;
-   ws *w = open_to(d, "/sink");
+   websocket *w = open_to(d, "/sink");
    WAIT(&c, c.opened);
    pthread_t t[SENDERS];
    sender s[SENDERS];
@@ -837,31 +842,31 @@ static void test_concurrent_senders(void) {
       pthread_join(t[i], NULL);
       CHECK(s[i].failed == 0);
    }
-   CHECK(ws_send_text(w, "done", 4));
+   CHECK(websocket_send_text(w, "done", 4));
    WAIT_FOR(&c, 5, c.messages == 1 || c.closed);
    char want[64];
    int binaries = SENDERS * (PER_SENDER / 50);
    snprintf(want, sizeof(want), "bytes=%d msgs=%d order=ok", binaries * 4096,
             SENDERS * PER_SENDER + binaries);
    CHECK(last_is(&c, want));
-   ws_free(w);
+   websocket_free(w);
    client_free(&c);
 }
 
 // A server that stops answering is noticed by the pings.
 static void test_no_pong(void) {
    client c;
-   ws_desc d = client_desc(&c);
+   websocket_desc d = client_desc(&c);
    d.ping_interval_ms = 100;
-   ws *w = open_to(d, "/silent");
+   websocket *w = open_to(d, "/silent");
    WAIT(&c, c.opened);
    int64_t start = now_ms();
    WAIT_FOR(&c, 3, c.closed);
    int64_t took = now_ms() - start;
    CHECK(c.errors == 1 && strstr(c.error, "no pong") != NULL);
-   CHECK(c.close_code == WS_CLOSE_ABNORMAL);
+   CHECK(c.close_code == WEBSOCKET_CLOSE_ABNORMAL);
    CHECK(took >= 200 && took < 1500);
-   ws_free(w);
+   websocket_free(w);
    client_free(&c);
 }
 
@@ -869,18 +874,18 @@ static void test_no_pong(void) {
 // with the code we sent, and not reported as an error.
 static void test_close_unanswered(void) {
    client c;
-   ws_desc d = client_desc(&c);
-   ws *w = open_to(d, "/silent");
+   websocket_desc d = client_desc(&c);
+   websocket *w = open_to(d, "/silent");
    WAIT(&c, c.opened);
    int64_t start = now_ms();
-   ws_close(w, WS_CLOSE_GOING_AWAY, "leaving");
+   websocket_close(w, WEBSOCKET_CLOSE_GOING_AWAY, "leaving");
    WAIT_FOR(&c, 10, c.closed);
    int64_t took = now_ms() - start;
-   CHECK(c.close_code == WS_CLOSE_GOING_AWAY);
+   CHECK(c.close_code == WEBSOCKET_CLOSE_GOING_AWAY);
    CHECK(strcmp(c.reason, "leaving") == 0);
    CHECK(c.errors == 0);
    CHECK(took >= 4000 && took < 8000); // CLOSE_TIMEOUT_MS is 5 s
-   ws_free(w);
+   websocket_free(w);
    client_free(&c);
 }
 
@@ -924,8 +929,7 @@ int main(int argc, char **argv) {
       int64_t start = now_ms();
       tests[i].fn();
       printf("  %-24s %s (%lld ms)\n", tests[i].name,
-             failures == before ? "ok" : "FAIL",
-             (long long)(now_ms() - start));
+             failures == before ? "ok" : "FAIL", (long long)(now_ms() - start));
    }
 
    sleep_ms(50); // let freed connections' threads finish, for leak checkers

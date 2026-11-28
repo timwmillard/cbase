@@ -1,7 +1,6 @@
-# Tests for lib/net (webc). They live outside lib/net so that vendoring
-# lib/net/** doesn't copy them into every app.
+# Tests for webc/net. Apps vendor the generated webc.h, not this directory.
 #
-#   make test     the protocol tests, then http and ws against in-process
+#   make test     the protocol tests, then http and websocket against in-process
 #                 servers on 127.0.0.1 (no outside network needed)
 #   make tsan     the same with ThreadSanitizer
 #   make asan     the same with AddressSanitizer + UBSan
@@ -11,24 +10,24 @@
 
 CC     ?= cc
 CFLAGS ?= -O1 -g
-CFLAGS += -std=c11 -Wall -Wextra -Werror -Wpedantic -I..
+CFLAGS += -std=c11 -Wall -Wextra -Werror -Wpedantic -I../..
 BUILD  ?= build
 
-NET     = ../net
-NET_SRC = $(addprefix $(NET)/,net_conn.c net_sys.c net_url.c ws.c ws_proto.c \
-            http.c http_proto.c sse.c)
+NET     = ..
+NET_SRC = $(addprefix $(NET)/,net_conn.c net_sys.c net_url.c websocket.c websocket_proto.c \
+            http.c http_proto.c event_source.c)
 NET_DEP = $(wildcard $(NET)/*.c $(NET)/*.h)
 
 ifeq ($(shell uname),Darwin)
 NATIVE_LIBS = -framework Network -framework Security -framework CoreFoundation
-UNIX_PROGS  = $(BUILD)/ws_test_unix $(BUILD)/http_test_unix
+UNIX_PROGS  = $(BUILD)/websocket_test_unix $(BUILD)/http_test_unix
 else
 NATIVE_LIBS = -ldl -lpthread
 UNIX_PROGS  =
 endif
 UNIX_LIBS = -ldl -lpthread
 
-PROGS = $(BUILD)/net_proto_test $(BUILD)/ws_test $(BUILD)/http_test $(UNIX_PROGS)
+PROGS = $(BUILD)/net_proto_test $(BUILD)/websocket_test $(BUILD)/http_test $(UNIX_PROGS)
 
 .PHONY: all test tsan asan clean
 all: $(PROGS)

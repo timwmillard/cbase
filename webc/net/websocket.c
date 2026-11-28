@@ -1,8 +1,9 @@
 /* WebSocket client over the core (net_conn.h): one thread per connection
- * runs the handshake and then the frame loop from ws_proto.c.
+ * runs the handshake and then the frame loop from websocket_proto.c.
  *
- * Locks: cb_lock is held while a callback runs (so ws_free can wait for it);
- * lock guards the outgoing queue, the flags and conn. Order: cb_lock, lock.
+ * Locks: cb_lock is held while a callback runs (so websocket_free can wait for
+ * it); lock guards the outgoing queue, the flags and conn. Order: cb_lock,
+ * lock.
  */
 
 #include "net.h"
@@ -14,19 +15,20 @@
 #include "net_conn.h"
 #include "net_sys.h"
 #include "net_url.h"
-#include "ws_proto.h"
+#include "websocket_proto.h"
 
 #define DEFAULT_CONNECT_TIMEOUT_MS 10000
 #define DEFAULT_PING_INTERVAL_MS   30000
 #define DEFAULT_MAX_MESSAGE        (16u << 20)
 #define CLOSE_TIMEOUT_MS           5000
 
-struct ws {
-   void (*on_open)(ws *w, void *user_data);
-   void (*on_message)(ws *w, const char *data, size_t len, bool binary,
+struct websocket {
+   void (*on_open)(websocket *w, void *user_data);
+   void (*on_message)(websocket *w, const char *data, size_t len, bool binary,
                       void *user_data);
-   void (*on_close)(ws *w, int code, const char *reason, void *user_data);
-   void (*on_error)(ws *w, const char *message, void *user_data);
+   void (*on_close)(websocket *w, int code, const char *reason,
+                    void *user_data);
+   void (*on_error)(websocket *w, const char *message, void *user_data);
    void *user_data;
    net_url url;
    char **headers, **protocols;
@@ -45,10 +47,10 @@ struct ws {
    uint64_t rng;
 
    // Network thread only.
-   ws_reader reader;
+   websocket_reader reader;
 };
 
-static NET_THREAD_LOCAL ws *ws_current;
+static NET_THREAD_LOCAL websocket *websocket_current;
 
 // Not for cryptography: masks only need to be unpredictable to
 // intermediaries. Seeded from net_random.
@@ -59,28 +61,29 @@ static uint64_t next_random(uint64_t *s) {
    return *s * 2685821657736338717ull;
 }
 
-static void random_mask(ws *w, uint8_t mask[4]) {
+static void random_mask(websocket *w, uint8_t mask[4]) {
    uint64_t r = next_random(&w->rng);
    for (int k = 0; k < 4; k++)
       mask[k] = (uint8_t)(r >> (k * 8 + 32));
 }
 
 // Caller holds lock.
-static void wake(ws *w) {
+static void wake(websocket *w) {
    if (w->conn)
       net_conn_wake(w->conn);
 }
 
 /* Callbacks, held under cb_lock */
 
-static void emit_open(ws *w) {
+static void emit_open(websocket *w) {
    net_mutex_lock(&w->cb_lock);
    if (!w->freed && w->on_open)
       w->on_open(w, w->user_data);
    net_mutex_unlock(&w->cb_lock);
 }
 
-static void emit_message(ws *w, const uint8_t *data, size_t len, bool binary) {
+static void emit_message(websocket *w, const uint8_t *data, size_t len,
+                         bool binary) {
    net_mutex_lock(&w->cb_lock);
    if (!w->freed && w->on_message)
       w->on_message(w, len ? (const char *)data : "", len, binary,
@@ -88,14 +91,14 @@ static void emit_message(ws *w, const uint8_t *data, size_t len, bool binary) {
    net_mutex_unlock(&w->cb_lock);
 }
 
-static void emit_error(ws *w, const char *message) {
+static void emit_error(websocket *w, const char *message) {
    net_mutex_lock(&w->cb_lock);
    if (!w->freed && w->on_error)
       w->on_error(w, message, w->user_data);
    net_mutex_unlock(&w->cb_lock);
 }
 
-static void emit_close(ws *w, int code, const char *reason) {
+static void emit_close(websocket *w, int code, const char *reason) {
    net_mutex_lock(&w->cb_lock);
    if (!w->freed && w->on_close)
       w->on_close(w, code, reason, w->user_data);
@@ -105,8 +108,8 @@ static void emit_close(ws *w, int code, const char *reason) {
 /* Outgoing frames */
 
 // Caller holds lock.
-static bool queue_frame(ws *w, int op, const void *data, size_t len) {
-   size_t need = w->out_len + len + WS_FRAME_HEADER_MAX;
+static bool queue_frame(websocket *w, int op, const void *data, size_t len) {
+   size_t need = w->out_len + len + WEBSOCKET_FRAME_HEADER_MAX;
    if (need > w->out_cap) {
       size_t cap = w->out_cap ? w->out_cap : 4096;
       while (cap < need)
@@ -119,11 +122,12 @@ static bool queue_frame(ws *w, int op, const void *data, size_t len) {
    }
    uint8_t mask[4];
    random_mask(w, mask);
-   w->out_len += ws_frame_encode(w->out + w->out_len, op, data, len, mask);
+   w->out_len +=
+       websocket_frame_encode(w->out + w->out_len, op, data, len, mask);
    return true;
 }
 
-static void queue_control(ws *w, int op, const void *data, size_t len) {
+static void queue_control(websocket *w, int op, const void *data, size_t len) {
    net_mutex_lock(&w->lock);
    queue_frame(w, op, data, len);
    net_mutex_unlock(&w->lock);
@@ -131,16 +135,16 @@ static void queue_control(ws *w, int op, const void *data, size_t len) {
 
 /* The handshake */
 
-static bool handshake(ws *w, int64_t deadline, char *err, size_t cap) {
+static bool handshake(websocket *w, int64_t deadline, char *err, size_t cap) {
    uint8_t nonce[16];
    char key[25];
    net_random(nonce, sizeof(nonce));
-   ws_make_key(nonce, key);
+   websocket_make_key(nonce, key);
 
    char req[8192];
-   int n = ws_build_request(req, sizeof(req), &w->url, key,
-                            (const char *const *)w->headers,
-                            (const char *const *)w->protocols);
+   int n = websocket_build_request(req, sizeof(req), &w->url, key,
+                                   (const char *const *)w->headers,
+                                   (const char *const *)w->protocols);
    if (n < 0) {
       snprintf(err, cap, "request headers too large");
       return false;
@@ -165,13 +169,13 @@ static bool handshake(ws *w, int64_t deadline, char *err, size_t cap) {
       }
       len += (size_t)r;
       size_t used = 0;
-      int ok = ws_parse_response(resp, len, key, &used, err, cap);
+      int ok = websocket_parse_response(resp, len, key, &used, err, cap);
       if (ok < 0)
          return false;
       if (ok > 0) {
          // Frames the server sent right after its answer.
          if (len > used &&
-             !ws_reader_feed(&w->reader, resp + used, len - used)) {
+             !websocket_reader_feed(&w->reader, resp + used, len - used)) {
             snprintf(err, cap, "out of memory");
             return false;
          }
@@ -189,7 +193,7 @@ typedef struct {
 
 // Takes the frames queued by other threads. Returns whether the user has
 // asked to close (the close frame is then in the batch).
-static bool take_queue(ws *w, out_buf *o, bool *aborted) {
+static bool take_queue(websocket *w, out_buf *o, bool *aborted) {
    net_mutex_lock(&w->lock);
    if (o->pos == o->len) {
       uint8_t *buf = o->buf;
@@ -208,7 +212,8 @@ static bool take_queue(ws *w, out_buf *o, bool *aborted) {
    return closing;
 }
 
-static void run_open(ws *w, int *code, char *reason, char *err, size_t cap) {
+static void run_open(websocket *w, int *code, char *reason, char *err,
+                     size_t cap) {
    out_buf o = {0};
    int64_t now = net_now_ms();
    int64_t ping_every = w->ping_interval_ms;
@@ -279,45 +284,48 @@ static void run_open(ws *w, int *code, char *reason, char *err, size_t cap) {
             goto out;
          }
          last_recv = net_now_ms();
-         if (!ws_reader_feed(&w->reader, buf, (size_t)n)) {
+         if (!websocket_reader_feed(&w->reader, buf, (size_t)n)) {
             snprintf(err, cap, "out of memory");
             goto out;
          }
          for (;;) {
-            ws_event ev = ws_reader_next(&w->reader);
-            if (ev.type == WS_EV_NONE)
+            websocket_event ev = websocket_reader_next(&w->reader);
+            if (ev.type == WEBSOCKET_EV_NONE)
                break;
             switch (ev.type) {
-            case WS_EV_TEXT:
-            case WS_EV_BINARY:
+            case WEBSOCKET_EV_TEXT:
+            case WEBSOCKET_EV_BINARY:
                if (!sent_close)
-                  emit_message(w, ev.data, ev.len, ev.type == WS_EV_BINARY);
+                  emit_message(w, ev.data, ev.len,
+                               ev.type == WEBSOCKET_EV_BINARY);
                break;
-            case WS_EV_PING:
-               queue_control(w, WS_OP_PONG, ev.data, ev.len);
+            case WEBSOCKET_EV_PING:
+               queue_control(w, WEBSOCKET_OP_PONG, ev.data, ev.len);
                break;
-            case WS_EV_PONG:
+            case WEBSOCKET_EV_PONG:
                break;
-            case WS_EV_CLOSE:
+            case WEBSOCKET_EV_CLOSE:
                got_close = true;
                *code = ev.code;
                snprintf(reason, 124, "%s", ev.reason);
                if (!sent_close) {
                   uint8_t payload[125];
-                  size_t len = ev.code == 1005
-                                   ? 0
-                                   : ws_close_payload(payload, ev.code, NULL);
-                  queue_control(w, WS_OP_CLOSE, payload, len);
+                  size_t len =
+                      ev.code == 1005
+                          ? 0
+                          : websocket_close_payload(payload, ev.code, NULL);
+                  queue_control(w, WEBSOCKET_OP_CLOSE, payload, len);
                   sent_close = true;
                   net_mutex_lock(&w->lock);
                   w->closing = true;
                   net_mutex_unlock(&w->lock);
                }
                break;
-            case WS_EV_ERROR: {
+            case WEBSOCKET_EV_ERROR: {
                uint8_t payload[125];
-               size_t len = ws_close_payload(payload, ev.code, ev.reason);
-               queue_control(w, WS_OP_CLOSE, payload, len);
+               size_t len =
+                   websocket_close_payload(payload, ev.code, ev.reason);
+               queue_control(w, WEBSOCKET_OP_CLOSE, payload, len);
                *code = ev.code;
                snprintf(err, cap, "protocol error: %s", ev.reason);
                // Best effort: flush the close frame, then drop the line.
@@ -331,7 +339,7 @@ static void run_open(ws *w, int *code, char *reason, char *err, size_t cap) {
                }
                goto out;
             }
-            case WS_EV_NONE:
+            case WEBSOCKET_EV_NONE:
                break;
             }
             if (got_close)
@@ -347,10 +355,10 @@ static void run_open(ws *w, int *code, char *reason, char *err, size_t cap) {
       if (ping_every > 0 && now >= next_ping && !sent_close) {
          if (now - last_recv > 2 * ping_every) {
             snprintf(err, cap, "connection timed out (no pong)");
-            *code = WS_CLOSE_ABNORMAL;
+            *code = WEBSOCKET_CLOSE_ABNORMAL;
             break;
          }
-         queue_control(w, WS_OP_PING, NULL, 0);
+         queue_control(w, WEBSOCKET_OP_PING, NULL, 0);
          next_ping = now + ping_every;
       }
    }
@@ -360,23 +368,23 @@ out:
 
 /* Lifetime */
 
-static void ws_destroy(ws *w) {
+static void websocket_destroy(websocket *w) {
    net_strv_free(w->headers);
    net_strv_free(w->protocols);
    free(w->out);
-   ws_reader_free(&w->reader);
+   websocket_reader_free(&w->reader);
    net_conn_free(w->conn);
    net_mutex_destroy(&w->lock);
    net_mutex_destroy(&w->cb_lock);
    free(w);
 }
 
-static void ws_run(void *arg) {
-   ws *w = arg;
-   ws_current = w;
+static void websocket_run(void *arg) {
+   websocket *w = arg;
+   websocket_current = w;
    char err[512] = "";
    char reason[124] = "";
-   int code = WS_CLOSE_ABNORMAL;
+   int code = WEBSOCKET_CLOSE_ABNORMAL;
    int64_t deadline = net_now_ms() + w->connect_timeout_ms;
    if (!net_conn_dial(w->conn, w->url.host, w->url.port, w->url.secure,
                       deadline)) {
@@ -399,7 +407,8 @@ static void ws_run(void *arg) {
    w->conn = NULL;
    bool cancelled =
        strcmp(err, "cancelled") == 0 || strstr(err, ": cancelled") != NULL;
-   if (code == WS_CLOSE_ABNORMAL && w->close_code && (!err[0] || cancelled)) {
+   if (code == WEBSOCKET_CLOSE_ABNORMAL && w->close_code &&
+       (!err[0] || cancelled)) {
       code = w->close_code; // closed before it opened, or close timed out
       snprintf(reason, sizeof(reason), "%s", w->close_reason);
    }
@@ -415,15 +424,16 @@ static void ws_run(void *arg) {
    bool free_now = w->aborted;
    net_mutex_unlock(&w->lock);
    if (free_now)
-      ws_destroy(w);
+      websocket_destroy(w);
 }
 
-ws *ws_start(const ws_desc *desc, const ws_request *req) {
+websocket *websocket_start(const websocket_desc *desc,
+                           const websocket_request *req) {
    if (!req)
       return NULL;
-   ws_desc o = desc ? *desc : (ws_desc){0};
-   ws_request r = *req;
-   ws *w = calloc(1, sizeof(*w));
+   websocket_desc o = desc ? *desc : (websocket_desc){0};
+   websocket_request r = *req;
+   websocket *w = calloc(1, sizeof(*w));
    if (!w)
       return NULL;
    if (!r.url || net_url_parse(r.url, &w->url) != 0 ||
@@ -442,9 +452,9 @@ ws *ws_start(const ws_desc *desc, const ws_request *req) {
    w->ping_interval_ms = o.ping_interval_ms == 0  ? DEFAULT_PING_INTERVAL_MS
                          : o.ping_interval_ms < 0 ? 0
                                                   : o.ping_interval_ms;
-   ws_reader_init(&w->reader, false,
-                  o.max_message_size ? o.max_message_size
-                                     : DEFAULT_MAX_MESSAGE);
+   websocket_reader_init(&w->reader, false,
+                         o.max_message_size ? o.max_message_size
+                                            : DEFAULT_MAX_MESSAGE);
    net_random(&w->rng, sizeof(w->rng));
    w->rng |= 1; // xorshift must not start at zero
    net_mutex_init(&w->lock);
@@ -454,14 +464,14 @@ ws *ws_start(const ws_desc *desc, const ws_request *req) {
    w->headers = net_strv_copy(r.headers, &ok);
    w->protocols = net_strv_copy(r.protocols, &ok);
    w->conn = ok ? net_conn_new() : NULL;
-   if (!w->conn || !net_thread_start(ws_run, w)) {
-      ws_destroy(w);
+   if (!w->conn || !net_thread_start(websocket_run, w)) {
+      websocket_destroy(w);
       return NULL;
    }
    return w;
 }
 
-static bool send_message(ws *w, int op, const void *data, size_t len) {
+static bool send_message(websocket *w, int op, const void *data, size_t len) {
    net_mutex_lock(&w->lock);
    bool ok = w->open && !w->closing && queue_frame(w, op, data, len);
    if (ok)
@@ -470,15 +480,15 @@ static bool send_message(ws *w, int op, const void *data, size_t len) {
    return ok;
 }
 
-bool ws_send_text(ws *w, const char *data, size_t len) {
-   return send_message(w, WS_OP_TEXT, data, len);
+bool websocket_send_text(websocket *w, const char *data, size_t len) {
+   return send_message(w, WEBSOCKET_OP_TEXT, data, len);
 }
 
-bool ws_send_binary(ws *w, const void *data, size_t len) {
-   return send_message(w, WS_OP_BINARY, data, len);
+bool websocket_send_binary(websocket *w, const void *data, size_t len) {
+   return send_message(w, WEBSOCKET_OP_BINARY, data, len);
 }
 
-void ws_close(ws *w, int code, const char *reason) {
+void websocket_close(websocket *w, int code, const char *reason) {
    net_mutex_lock(&w->lock);
    if (!w->closing) {
       w->closing = true;
@@ -487,8 +497,8 @@ void ws_close(ws *w, int code, const char *reason) {
                reason ? reason : "");
       if (w->open) {
          uint8_t payload[125];
-         size_t n = ws_close_payload(payload, code, reason);
-         queue_frame(w, WS_OP_CLOSE, payload, n);
+         size_t n = websocket_close_payload(payload, code, reason);
+         queue_frame(w, WEBSOCKET_OP_CLOSE, payload, n);
          wake(w);
       } else if (w->conn) {
          net_conn_cancel(w->conn); // still connecting: give up
@@ -497,10 +507,10 @@ void ws_close(ws *w, int code, const char *reason) {
    net_mutex_unlock(&w->lock);
 }
 
-void ws_free(ws *w) {
+void websocket_free(websocket *w) {
    if (!w)
       return;
-   bool self = ws_current == w;
+   bool self = websocket_current == w;
    if (!self)
       net_mutex_lock(&w->cb_lock);
    w->freed = true;
@@ -514,5 +524,5 @@ void ws_free(ws *w) {
       net_conn_cancel(w->conn);
    net_mutex_unlock(&w->lock);
    if (free_now)
-      ws_destroy(w);
+      websocket_destroy(w);
 }

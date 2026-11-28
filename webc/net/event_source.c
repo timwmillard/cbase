@@ -6,21 +6,21 @@
 
 #define DEFAULT_MAX (1u << 20)
 
-void sse_init(sse_parser *p, const sse_desc *desc) {
-   sse_desc o = desc ? *desc : (sse_desc){0};
+void event_source_init(event_source_parser *p, const event_source_desc *desc) {
+   event_source_desc o = desc ? *desc : (event_source_desc){0};
    memset(p, 0, sizeof(*p));
    p->on_event = o.on_event;
    p->user_data = o.user_data;
    p->max = o.max ? o.max : DEFAULT_MAX;
 }
 
-void sse_free(sse_parser *p) {
+void event_source_free(event_source_parser *p) {
    free(p->line);
    free(p->data);
    memset(p, 0, sizeof(*p));
 }
 
-static bool sse_reserve(char **buf, size_t *cap, size_t need) {
+static bool event_source_reserve(char **buf, size_t *cap, size_t need) {
    if (need <= *cap)
       return true;
    size_t n = *cap ? *cap : 256;
@@ -34,7 +34,7 @@ static bool sse_reserve(char **buf, size_t *cap, size_t need) {
    return true;
 }
 
-static bool line_done(sse_parser *p) {
+static bool line_done(event_source_parser *p) {
    const char *line = p->line;
    size_t len = p->line_len;
    p->line_len = 0;
@@ -64,7 +64,8 @@ static bool line_done(sse_parser *p) {
 
    if (name_len == 4 && memcmp(line, "data", 4) == 0) {
       if (p->data_len + value_len + 1 > p->max ||
-          !sse_reserve(&p->data, &p->data_cap, p->data_len + value_len + 2))
+          !event_source_reserve(&p->data, &p->data_cap,
+                                p->data_len + value_len + 2))
          return false;
       memcpy(p->data + p->data_len, value, value_len);
       p->data_len += value_len;
@@ -76,7 +77,7 @@ static bool line_done(sse_parser *p) {
    return true;
 }
 
-bool sse_feed(sse_parser *p, const char *in, size_t len) {
+bool event_source_feed(event_source_parser *p, const char *in, size_t len) {
    for (size_t i = 0; i < len; i++) {
       char c = in[i];
       if (p->after_cr) {
@@ -96,7 +97,7 @@ bool sse_feed(sse_parser *p, const char *in, size_t len) {
          end++;
       size_t n = end - i;
       if (p->line_len + n > p->max ||
-          !sse_reserve(&p->line, &p->line_cap, p->line_len + n))
+          !event_source_reserve(&p->line, &p->line_cap, p->line_len + n))
          return false;
       memcpy(p->line + p->line_len, in + i, n);
       p->line_len += n;
