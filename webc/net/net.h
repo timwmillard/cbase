@@ -23,6 +23,29 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+/* Errors ---------------------------------------------------------------- */
+
+// Why a request or connection failed, passed to the terminal callback (NULL
+// there on success). code is for deciding what to do (show which message,
+// whether to retry); message is the detail, for logs.
+enum {
+   NET_OK = 0,
+   NET_ERR_DNS,       // the host name didn't resolve
+   NET_ERR_CONNECT,   // no connection: refused, unreachable
+   NET_ERR_TLS,       // the TLS handshake or a TLS record failed
+   NET_ERR_CERT,      // the server's certificate was not accepted
+   NET_ERR_TIMEOUT,   // a connect, idle or pong timeout passed
+   NET_ERR_CLOSED,    // the connection was lost or closed early
+   NET_ERR_PROTOCOL,  // the server broke HTTP or WebSocket rules
+   NET_ERR_TOO_LARGE, // a message, line or body over its limit
+   NET_ERR_NOMEM,     // out of memory
+};
+
+typedef struct {
+   int code;          // NET_ERR_*
+   char message[256]; // the detail, e.g. "connect to example.com:443: ..."
+} net_error;
+
 /* HTTP ------------------------------------------------------------------ */
 
 typedef struct http http;
@@ -49,10 +72,10 @@ typedef struct {
 
    // Run on a network thread: on_response once the head arrives, on_data for
    // each piece of the body, and on_done exactly once, last. A non-2xx status
-   // is not an error; error is NULL on success. All optional.
+   // is not an error; err is NULL on success. All optional.
    void (*on_response)(http *h, const http_response *res, void *user_data);
    void (*on_data)(http *h, const char *data, size_t len, void *user_data);
-   void (*on_done)(http *h, const char *error, void *user_data);
+   void (*on_done)(http *h, const net_error *err, void *user_data);
    void *user_data;
 } http_desc;
 
@@ -92,13 +115,15 @@ typedef struct {
    int ping_interval_ms;    // 0 = default (30 s), -1 = off
    size_t max_message_size; // 0 = default (16 MiB)
 
-   // Run on a network thread; on_close is always the last. All optional.
+   // Run on a network thread. on_close runs exactly once, last, whether the
+   // connection opened or not: err is NULL after a clean close handshake (or
+   // websocket_close before it opened), and says why otherwise; code is then
+   // usually WEBSOCKET_CLOSE_ABNORMAL. All optional.
    void (*on_open)(websocket *w, void *user_data);
    void (*on_message)(websocket *w, const char *data, size_t len, bool binary,
                       void *user_data);
    void (*on_close)(websocket *w, int code, const char *reason,
-                    void *user_data);
-   void (*on_error)(websocket *w, const char *message, void *user_data);
+                    const net_error *err, void *user_data);
    void *user_data;
 } websocket_desc;
 

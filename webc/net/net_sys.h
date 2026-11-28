@@ -7,6 +7,7 @@
 #define NET_SYS_H
 
 #include "net_internal.h"
+#include "net.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -40,6 +41,13 @@ NET_INTERNAL bool net_thread_start(void (*fn)(void *), void *arg);
 NET_INTERNAL int64_t net_now_ms(void);
 // From the OS's random source; good enough for masks and nonces.
 NET_INTERNAL void net_random(void *out, size_t n);
+
+// Fills in *e: code (NET_ERR_*; 0 becomes NET_ERR_CLOSED, so *e always
+// reads as a failure) and a printf-style message.
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((format(printf, 3, 4)))
+#endif
+NET_INTERNAL void net_error_set(net_error *e, int code, const char *fmt, ...);
 
 // NULL-terminated string lists, copied for the network thread. *ok becomes
 // false when out of memory.

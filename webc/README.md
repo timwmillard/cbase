@@ -123,9 +123,9 @@ static void on_data(http *h, const char *data, size_t len, void *ud) {
    fwrite(data, 1, len, stdout);
 }
 
-static void on_done(http *h, const char *error, void *ud) {
-   if (error)
-      fprintf(stderr, "error: %s\n", error);
+static void on_done(http *h, const net_error *err, void *ud) {
+   if (err)
+      fprintf(stderr, "error %d: %s\n", err->code, err->message);
    // signal the main thread; it calls http_free(h)
 }
 
@@ -140,8 +140,28 @@ http *h = http_start(
 - `method` defaults to GET, or POST when `body` is set.
 - `on_response` runs once the head arrives; `http_header()` looks up a
   response header (valid during that callback only).
-- A non-2xx status is not an error; `on_done`'s `error` is NULL on success.
+- A non-2xx status is not an error; `on_done`'s `err` is NULL on success.
 - Defaults: 10 s connect timeout, 120 s idle timeout.
+
+## Errors
+
+The terminal callback (`on_done`, `on_close`) gets a `const net_error *`,
+NULL on success. `code` is for deciding what to do, `message` is the detail
+for logs:
+
+| Code | Meaning | Retry? |
+| ---- | ------- | ------ |
+| `NET_ERR_DNS` | the host name didn't resolve | after a while |
+| `NET_ERR_CONNECT` | refused or unreachable | after a while |
+| `NET_ERR_TLS` | TLS handshake or record failed | rarely |
+| `NET_ERR_CERT` | certificate not accepted | no |
+| `NET_ERR_TIMEOUT` | connect, idle or pong timeout | yes |
+| `NET_ERR_CLOSED` | connection lost or closed early | yes |
+| `NET_ERR_PROTOCOL` | the server broke HTTP/WebSocket rules | no |
+| `NET_ERR_TOO_LARGE` | a message, line or head over its limit | no |
+| `NET_ERR_NOMEM` | out of memory | no |
+
+Freeing a handle reports nothing, so there is no "cancelled" code.
 
 ## WebSocket
 
@@ -150,7 +170,7 @@ websocket *w = websocket_start(
    &(websocket_desc){
       .on_open = on_open,
       .on_message = on_message, // (websocket *, data, len, binary, user_data)
-      .on_close = on_close,     // always the last callback
+      .on_close = on_close,     // (websocket *, code, reason, err, user_data)
    },
    &(websocket_request){
       .url = "wss://example.com/socket",
@@ -161,6 +181,10 @@ websocket_send_text(w, "hello", 5);   // thread-safe
 websocket_close(w, WEBSOCKET_CLOSE_NORMAL, "bye");
 ```
 
+- `on_close` is the one terminal callback: it runs exactly once, last,
+  whether or not the connection opened. `err` is NULL after a clean close
+  (including `websocket_close` before it opened) and says why otherwise;
+  `code` is then usually `WEBSOCKET_CLOSE_ABNORMAL` (1006).
 - Keepalive pings every 30 s by default (`ping_interval_ms = -1` turns it
   off); the connection fails if nothing is received for two intervals.
 - Messages larger than `max_message_size` (default 16 MiB) close the

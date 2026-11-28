@@ -27,8 +27,7 @@ struct websocket {
    void (*on_message)(websocket *w, const char *data, size_t len, bool binary,
                       void *user_data);
    void (*on_close)(websocket *w, int code, const char *reason,
-                    void *user_data);
-   void (*on_error)(websocket *w, const char *message, void *user_data);
+                    const net_error *err, void *user_data);
    void *user_data;
    net_url url;
    char **headers, **protocols;
@@ -91,17 +90,11 @@ static void emit_message(websocket *w, const uint8_t *data, size_t len,
    net_mutex_unlock(&w->cb_lock);
 }
 
-static void emit_error(websocket *w, const char *message) {
-   net_mutex_lock(&w->cb_lock);
-   if (!w->freed && w->on_error)
-      w->on_error(w, message, w->user_data);
-   net_mutex_unlock(&w->cb_lock);
-}
-
-static void emit_close(websocket *w, int code, const char *reason) {
+static void emit_close(websocket *w, int code, const char *reason,
+                       const net_error *err) {
    net_mutex_lock(&w->cb_lock);
    if (!w->freed && w->on_close)
-      w->on_close(w, code, reason, w->user_data);
+      w->on_close(w, code, reason, err, w->user_data);
    net_mutex_unlock(&w->cb_lock);
 }
 
@@ -135,7 +128,12 @@ static void queue_control(websocket *w, int op, const void *data, size_t len) {
 
 /* The handshake */
 
-static bool handshake(websocket *w, int64_t deadline, char *err, size_t cap) {
+static void ws_conn_error(websocket *w, const char *doing, net_error *err) {
+   net_error_set(err, net_conn_code(w->conn), "%s%s%s", doing,
+                 doing[0] ? ": " : "", net_conn_error(w->conn));
+}
+
+static bool handshake(websocket *w, int64_t deadline, net_error *err) {
    uint8_t nonce[16];
    char key[25];
    net_random(nonce, sizeof(nonce));
@@ -146,11 +144,11 @@ static bool handshake(websocket *w, int64_t deadline, char *err, size_t cap) {
                                    (const char *const *)w->headers,
                                    (const char *const *)w->protocols);
    if (n < 0) {
-      snprintf(err, cap, "request headers too large");
+      net_error_set(err, NET_ERR_PROTOCOL, "request headers too large");
       return false;
    }
    if (!net_conn_write_all(w->conn, req, (size_t)n, deadline)) {
-      snprintf(err, cap, "handshake: %s", net_conn_error(w->conn));
+      ws_conn_error(w, "handshake", err);
       return false;
    }
 
@@ -159,24 +157,28 @@ static bool handshake(websocket *w, int64_t deadline, char *err, size_t cap) {
    for (;;) {
       long r =
           net_conn_read_some(w->conn, resp + len, sizeof(resp) - len, deadline);
-      if (r == NET_EOF) {
-         snprintf(err, cap, "connection closed during the handshake");
+      if (r == NET_CONN_EOF) {
+         net_error_set(err, NET_ERR_CLOSED,
+                       "connection closed during the handshake");
          return false;
       }
       if (r < 0) {
-         snprintf(err, cap, "handshake: %s", net_conn_error(w->conn));
+         ws_conn_error(w, "handshake", err);
          return false;
       }
       len += (size_t)r;
       size_t used = 0;
-      int ok = websocket_parse_response(resp, len, key, &used, err, cap);
-      if (ok < 0)
+      int ok = websocket_parse_response(resp, len, key, &used, err->message,
+                                        sizeof(err->message));
+      if (ok < 0) {
+         err->code = len > 16384 ? NET_ERR_TOO_LARGE : NET_ERR_PROTOCOL;
          return false;
+      }
       if (ok > 0) {
          // Frames the server sent right after its answer.
          if (len > used &&
              !websocket_reader_feed(&w->reader, resp + used, len - used)) {
-            snprintf(err, cap, "out of memory");
+            net_error_set(err, NET_ERR_NOMEM, "out of memory");
             return false;
          }
          return true;
@@ -212,8 +214,7 @@ static bool take_queue(websocket *w, out_buf *o, bool *aborted) {
    return closing;
 }
 
-static void run_open(websocket *w, int *code, char *reason, char *err,
-                     size_t cap) {
+static void run_open(websocket *w, int *code, char *reason, net_error *err) {
    out_buf o = {0};
    int64_t now = net_now_ms();
    int64_t ping_every = w->ping_interval_ms;
@@ -237,16 +238,16 @@ static void run_open(websocket *w, int *code, char *reason, char *err,
 
       while (o.pos < o.len) {
          long n = net_conn_write(w->conn, o.buf + o.pos, o.len - o.pos);
-         if (n == NET_ERR) {
-            snprintf(err, cap, "%s", net_conn_error(w->conn));
+         if (n == NET_CONN_ERR) {
+            ws_conn_error(w, "", err);
             goto out;
          }
-         if (n == NET_AGAIN)
+         if (n == NET_CONN_AGAIN)
             break;
          o.pos += (size_t)n;
       }
       if (got_close && o.pos == o.len) {
-         err[0] = '\0';
+         *err = (net_error){0};
          break; // close handshake complete
       }
       if (o.pos == o.len) {
@@ -263,8 +264,8 @@ static void run_open(websocket *w, int *code, char *reason, char *err,
       if (sent_close && (deadline < 0 || close_deadline < deadline))
          deadline = close_deadline;
       int events = NET_READ | (o.pos < o.len ? NET_WRITE : 0);
-      if (net_conn_wait(w->conn, events, deadline) == NET_ERR) {
-         snprintf(err, cap, "%s", net_conn_error(w->conn));
+      if (net_conn_wait(w->conn, events, deadline) == NET_CONN_ERR) {
+         ws_conn_error(w, "", err);
          break;
       }
 
@@ -272,20 +273,20 @@ static void run_open(websocket *w, int *code, char *reason, char *err,
       for (;;) {
          uint8_t buf[16384];
          long n = net_conn_read(w->conn, buf, sizeof(buf));
-         if (n == NET_AGAIN)
+         if (n == NET_CONN_AGAIN)
             break;
          if (n < 0) {
             if (sent_close)
-               err[0] = '\0'; // the server closed after our close frame
-            else if (n == NET_EOF)
-               snprintf(err, cap, "connection closed by server");
+               *err = (net_error){0}; // the server closed after our close
+            else if (n == NET_CONN_EOF)
+               net_error_set(err, NET_ERR_CLOSED, "connection closed by server");
             else
-               snprintf(err, cap, "%s", net_conn_error(w->conn));
+               ws_conn_error(w, "", err);
             goto out;
          }
          last_recv = net_now_ms();
          if (!websocket_reader_feed(&w->reader, buf, (size_t)n)) {
-            snprintf(err, cap, "out of memory");
+            net_error_set(err, NET_ERR_NOMEM, "out of memory");
             goto out;
          }
          for (;;) {
@@ -327,7 +328,11 @@ static void run_open(websocket *w, int *code, char *reason, char *err,
                    websocket_close_payload(payload, ev.code, ev.reason);
                queue_control(w, WEBSOCKET_OP_CLOSE, payload, len);
                *code = ev.code;
-               snprintf(err, cap, "protocol error: %s", ev.reason);
+               net_error_set(err,
+                             ev.code == WEBSOCKET_CLOSE_TOO_BIG
+                                 ? NET_ERR_TOO_LARGE
+                                 : NET_ERR_PROTOCOL,
+                             "protocol error: %s", ev.reason);
                // Best effort: flush the close frame, then drop the line.
                take_queue(w, &o, &aborted);
                while (o.pos < o.len) {
@@ -354,7 +359,8 @@ static void run_open(websocket *w, int *code, char *reason, char *err,
          break; // the server never answered our close
       if (ping_every > 0 && now >= next_ping && !sent_close) {
          if (now - last_recv > 2 * ping_every) {
-            snprintf(err, cap, "connection timed out (no pong)");
+            net_error_set(err, NET_ERR_TIMEOUT,
+                          "connection timed out (no pong)");
             *code = WEBSOCKET_CLOSE_ABNORMAL;
             break;
          }
@@ -382,21 +388,21 @@ static void websocket_destroy(websocket *w) {
 static void websocket_run(void *arg) {
    websocket *w = arg;
    websocket_current = w;
-   char err[512] = "";
+   net_error err = {0};
    char reason[124] = "";
    int code = WEBSOCKET_CLOSE_ABNORMAL;
    int64_t deadline = net_now_ms() + w->connect_timeout_ms;
    if (!net_conn_dial(w->conn, w->url.host, w->url.port, w->url.secure,
                       deadline)) {
-      snprintf(err, sizeof(err), "%s", net_conn_error(w->conn));
-   } else if (handshake(w, deadline, err, sizeof(err))) {
+      ws_conn_error(w, "", &err);
+   } else if (handshake(w, deadline, &err)) {
       net_mutex_lock(&w->lock);
       bool go = !w->closing && !w->aborted;
       w->open = go;
       net_mutex_unlock(&w->lock);
       if (go) {
          emit_open(w);
-         run_open(w, &code, reason, err, sizeof(err));
+         run_open(w, &code, reason, &err);
       }
    }
 
@@ -405,19 +411,16 @@ static void websocket_run(void *arg) {
    w->closing = true;
    net_conn *conn = w->conn;
    w->conn = NULL;
-   bool cancelled =
-       strcmp(err, "cancelled") == 0 || strstr(err, ": cancelled") != NULL;
+   bool cancelled = err.code == NET_ERR_CANCELLED;
    if (code == WEBSOCKET_CLOSE_ABNORMAL && w->close_code &&
-       (!err[0] || cancelled)) {
+       (!err.code || cancelled)) {
       code = w->close_code; // closed before it opened, or close timed out
       snprintf(reason, sizeof(reason), "%s", w->close_reason);
    }
    net_mutex_unlock(&w->lock);
    net_conn_free(conn);
 
-   if (err[0] && !cancelled)
-      emit_error(w, err);
-   emit_close(w, code, reason);
+   emit_close(w, code, reason, err.code && !cancelled ? &err : NULL);
 
    net_mutex_lock(&w->lock);
    w->done = true;
@@ -444,7 +447,6 @@ websocket *websocket_start(const websocket_desc *desc,
    w->on_open = o.on_open;
    w->on_message = o.on_message;
    w->on_close = o.on_close;
-   w->on_error = o.on_error;
    w->user_data = o.user_data;
    w->connect_timeout_ms = o.connect_timeout_ms > 0
                                ? o.connect_timeout_ms

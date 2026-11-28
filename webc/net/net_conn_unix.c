@@ -162,6 +162,7 @@ struct net_conn {
    SSL *ssl;
    // What TLS needs before a read or write can go on (POLLIN or POLLOUT).
    short read_wants, write_wants;
+   int code;
    char error[256];
 };
 
@@ -203,6 +204,10 @@ const char *net_conn_error(const net_conn *c) {
    return c->error;
 }
 
+int net_conn_code(const net_conn *c) {
+   return c->code;
+}
+
 void net_conn_wake(net_conn *c) {
    ssize_t r = write(c->wake[1], "x", 1);
    (void)r; // a full pipe already means "wake up"
@@ -223,8 +228,8 @@ static void drain_wake(net_conn *c) {
 static int poll_socket(net_conn *c, short events, int64_t deadline) {
    for (;;) {
       if (atomic_load(&c->cancelled)) {
-         snprintf(c->error, sizeof(c->error), "cancelled");
-         return NET_ERR;
+         NET_CONN_FAIL(c, NET_ERR_CANCELLED, "cancelled");
+         return NET_CONN_ERR;
       }
       int timeout = -1;
       if (deadline >= 0) {
@@ -238,8 +243,8 @@ static int poll_socket(net_conn *c, short events, int64_t deadline) {
       if (r < 0) {
          if (errno == EINTR)
             continue;
-         snprintf(c->error, sizeof(c->error), "poll: %s", strerror(errno));
-         return NET_ERR;
+         NET_CONN_FAIL(c, NET_ERR_CLOSED, "poll: %s", strerror(errno));
+         return NET_CONN_ERR;
       }
       int ready = 0;
       if (r > 0 && p[1].revents) {
@@ -287,21 +292,21 @@ static long tls_result(net_conn *c, int r, short *want) {
    switch (ssl.SSL_get_error(c->ssl, r)) {
    case SSL_ERROR_WANT_READ:
       *want = POLLIN;
-      return NET_AGAIN;
+      return NET_CONN_AGAIN;
    case SSL_ERROR_WANT_WRITE:
       *want = POLLOUT;
-      return NET_AGAIN;
+      return NET_CONN_AGAIN;
    case SSL_ERROR_ZERO_RETURN:
-      return NET_EOF;
+      return NET_CONN_EOF;
    case SSL_ERROR_SYSCALL:
       if (r == 0 && errno == 0)
-         return NET_EOF; // closed without close_notify (OpenSSL 1.1)
+         return NET_CONN_EOF; // closed without close_notify (OpenSSL 1.1)
       // fall through
    default: {
       char buf[200];
-      snprintf(c->error, sizeof(c->error), "TLS: %s",
-               ssl_error_string(buf, sizeof(buf)));
-      return NET_ERR;
+      NET_CONN_FAIL(c, NET_ERR_TLS, "TLS: %s",
+                    ssl_error_string(buf, sizeof(buf)));
+      return NET_CONN_ERR;
    }
    }
 }
@@ -310,6 +315,12 @@ static void tls_prepare(void) {
    if (ssl.ERR_clear_error)
       ssl.ERR_clear_error();
    errno = 0;
+}
+
+// A failed recv or send on the open connection.
+static void io_error(net_conn *c) {
+   NET_CONN_FAIL(c, errno == ETIMEDOUT ? NET_ERR_TIMEOUT : NET_ERR_CLOSED, "%s",
+                 strerror(errno));
 }
 
 long net_conn_read(net_conn *c, void *buf, size_t n) {
@@ -324,13 +335,13 @@ long net_conn_read(net_conn *c, void *buf, size_t n) {
       if (r > 0)
          return (long)r;
       if (r == 0)
-         return NET_EOF;
+         return NET_CONN_EOF;
       if (errno == EINTR)
          continue;
       if (errno == EAGAIN || errno == EWOULDBLOCK)
-         return NET_AGAIN;
-      snprintf(c->error, sizeof(c->error), "%s", strerror(errno));
-      return NET_ERR;
+         return NET_CONN_AGAIN;
+      io_error(c);
+      return NET_CONN_ERR;
    }
 }
 
@@ -340,9 +351,9 @@ long net_conn_write(net_conn *c, const void *buf, size_t n) {
       int r = ssl.SSL_write(c->ssl, buf, n > INT_MAX ? INT_MAX : (int)n);
       c->write_wants = POLLOUT;
       long res = tls_result(c, r, &c->write_wants);
-      if (res == NET_EOF) {
-         snprintf(c->error, sizeof(c->error), "connection closed by peer");
-         return NET_ERR;
+      if (res == NET_CONN_EOF) {
+         NET_CONN_FAIL(c, NET_ERR_CLOSED, "connection closed by peer");
+         return NET_CONN_ERR;
       }
       return res;
    }
@@ -353,9 +364,9 @@ long net_conn_write(net_conn *c, const void *buf, size_t n) {
       if (errno == EINTR)
          continue;
       if (errno == EAGAIN || errno == EWOULDBLOCK)
-         return NET_AGAIN;
-      snprintf(c->error, sizeof(c->error), "%s", strerror(errno));
-      return NET_ERR;
+         return NET_CONN_AGAIN;
+      io_error(c);
+      return NET_CONN_ERR;
    }
 }
 
@@ -370,7 +381,7 @@ static bool dial_tcp(net_conn *c, const char *host, int port,
    hints.ai_socktype = SOCK_STREAM;
    int gai = getaddrinfo(host, port_str, &hints, &list);
    if (gai != 0) {
-      snprintf(c->error, sizeof(c->error), "%s: %s", host, gai_strerror(gai));
+      NET_CONN_FAIL(c, NET_ERR_DNS, "%s: %s", host, gai_strerror(gai));
       return false;
    }
 
@@ -425,10 +436,10 @@ static bool dial_tcp(net_conn *c, const char *host, int port,
    }
    freeaddrinfo(list);
    if (timed_out)
-      snprintf(c->error, sizeof(c->error), "connection timed out");
+      NET_CONN_FAIL(c, NET_ERR_TIMEOUT, "connection timed out");
    else
-      snprintf(c->error, sizeof(c->error), "connect to %s:%d: %s", host, port,
-               strerror(last_errno ? last_errno : ECONNREFUSED));
+      NET_CONN_FAIL(c, NET_ERR_CONNECT, "connect to %s:%d: %s", host, port,
+                    strerror(last_errno ? last_errno : ECONNREFUSED));
    return false;
 }
 
@@ -441,13 +452,13 @@ static bool is_ip_literal(const char *host) {
 static bool tls_start(net_conn *c, const char *host, int64_t deadline) {
    pthread_once(&ssl_once, load_libssl);
    if (!ssl.loaded) {
-      snprintf(c->error, sizeof(c->error), "%s", ssl.error);
+      NET_CONN_FAIL(c, NET_ERR_TLS, "%s", ssl.error);
       return false;
    }
 
    c->ctx = ssl.SSL_CTX_new(ssl.TLS_client_method());
    if (!c->ctx) {
-      snprintf(c->error, sizeof(c->error), "TLS: cannot create context");
+      NET_CONN_FAIL(c, NET_ERR_TLS, "TLS: cannot create context");
       return false;
    }
    if (ssl.SSL_CTX_set_min_proto_version)
@@ -479,7 +490,7 @@ static bool tls_start(net_conn *c, const char *host, int64_t deadline) {
 
    c->ssl = ssl.SSL_new(c->ctx);
    if (!c->ssl || !ssl.SSL_set_fd(c->ssl, c->fd)) {
-      snprintf(c->error, sizeof(c->error), "TLS: cannot create connection");
+      NET_CONN_FAIL(c, NET_ERR_TLS, "TLS: cannot create connection");
       return false;
    }
    if (is_ip_literal(host)) {
@@ -487,15 +498,15 @@ static bool tls_start(net_conn *c, const char *host, int64_t deadline) {
       if (!ssl.SSL_get0_param || !ssl.X509_VERIFY_PARAM_set1_ip_asc ||
           !ssl.X509_VERIFY_PARAM_set1_ip_asc(ssl.SSL_get0_param(c->ssl),
                                              host)) {
-         snprintf(c->error, sizeof(c->error),
-                  "TLS: cannot verify an IP address with this libssl");
+         NET_CONN_FAIL(c, NET_ERR_TLS,
+                       "TLS: cannot verify an IP address with this libssl");
          return false;
       }
    } else {
       ssl.SSL_ctrl(c->ssl, SSL_CTRL_SET_TLSEXT_HOSTNAME,
                    TLSEXT_NAMETYPE_host_name, (void *)host);
       if (!ssl.SSL_set1_host(c->ssl, host)) {
-         snprintf(c->error, sizeof(c->error), "TLS: bad host name");
+         NET_CONN_FAIL(c, NET_ERR_TLS, "TLS: bad host name");
          return false;
       }
    }
@@ -507,17 +518,16 @@ static bool tls_start(net_conn *c, const char *host, int64_t deadline) {
          return true;
       short want = 0;
       long res = tls_result(c, r, &want);
-      if (res != NET_AGAIN) {
+      if (res != NET_CONN_AGAIN) {
          long verify = ssl.SSL_get_verify_result(c->ssl);
          if (verify != 0)
-            snprintf(c->error, sizeof(c->error),
-                     "TLS: certificate verify failed: %s",
+            NET_CONN_FAIL(c, NET_ERR_CERT, "TLS: certificate verify failed: %s",
                      ssl.X509_verify_cert_error_string
                          ? ssl.X509_verify_cert_error_string(verify)
                          : "see X509_V_ERR codes");
-         else if (res == NET_EOF)
-            snprintf(c->error, sizeof(c->error),
-                     "TLS: connection closed during the handshake");
+         else if (res == NET_CONN_EOF)
+            NET_CONN_FAIL(c, NET_ERR_TLS,
+                          "TLS: connection closed during the handshake");
          return false;
       }
       int ready;
@@ -525,7 +535,7 @@ static bool tls_start(net_conn *c, const char *host, int64_t deadline) {
          ready = poll_socket(c, want, deadline);
       while (ready == NET_WAKE);
       if (ready == 0)
-         snprintf(c->error, sizeof(c->error), "TLS handshake timed out");
+         NET_CONN_FAIL(c, NET_ERR_TIMEOUT, "TLS handshake timed out");
       if (ready <= 0)
          return false;
    }

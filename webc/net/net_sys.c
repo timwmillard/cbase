@@ -4,6 +4,8 @@
 
 #include "net_sys.h"
 
+#include <stdarg.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -177,4 +179,12 @@ void net_strv_free(char **list) {
    for (size_t i = 0; list && list[i]; i++)
       free(list[i]);
    free(list);
+}
+
+void net_error_set(net_error *e, int code, const char *fmt, ...) {
+   e->code = code ? code : NET_ERR_CLOSED; // never "no error"
+   va_list ap;
+   va_start(ap, fmt);
+   vsnprintf(e->message, sizeof(e->message), fmt, ap);
+   va_end(ap);
 }

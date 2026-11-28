@@ -209,6 +209,7 @@ typedef struct {
    char *body;
    size_t body_len;
    char error[512];
+   int error_code;
    bool free_on_data;
    event_source_parser event_source;
    bool use_sse;
@@ -274,12 +275,14 @@ static void on_data(http *h, const char *data, size_t len, void *user) {
       http_free(h); // from inside a callback
 }
 
-static void on_done(http *h, const char *error, void *user) {
+static void on_done(http *h, const net_error *err, void *user) {
    (void)h;
    result *r = user;
    pthread_mutex_lock(&r->lock);
    r->dones++;
-   snprintf(r->error, sizeof(r->error), "%s", error ? error : "");
+   CHECK(!err || (err->code != NET_OK && err->message[0]));
+   r->error_code = err ? err->code : NET_OK;
+   snprintf(r->error, sizeof(r->error), "%s", err ? err->message : "");
    pthread_cond_broadcast(&r->cond);
    pthread_mutex_unlock(&r->lock);
 }
@@ -415,6 +418,7 @@ static void test_errors(void) {
    http *h = get("/truncated", &r, NULL);
    CHECK(wait_for(&r, false));
    CHECK(r.status == 200 && strstr(r.error, "before the end") != NULL);
+   CHECK(r.error_code == NET_ERR_CLOSED);
    http_free(h);
    result_free(&r);
 
@@ -422,6 +426,7 @@ static void test_errors(void) {
    h = get("/garbage", &r, NULL);
    CHECK(wait_for(&r, false));
    CHECK(r.responses == 0 && strstr(r.error, "not an HTTP response"));
+   CHECK(r.error_code == NET_ERR_PROTOCOL);
    http_free(h);
    result_free(&r);
 
@@ -430,6 +435,7 @@ static void test_errors(void) {
    CHECK(wait_for(&r, false));
    CHECK(r.body && strcmp(r.body, "first") == 0);
    CHECK(strstr(r.error, "no answer") != NULL);
+   CHECK(r.error_code == NET_ERR_TIMEOUT);
    http_free(h);
    result_free(&r);
 
@@ -449,6 +455,7 @@ static void test_errors(void) {
    h = http_start(&d, &(http_request){.url = url});
    CHECK(wait_for(&r, false));
    CHECK(r.responses == 0 && r.error[0] != '\0');
+   CHECK(r.error_code == NET_ERR_CONNECT);
    http_free(h);
    result_free(&r);
 

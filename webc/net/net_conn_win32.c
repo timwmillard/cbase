@@ -46,22 +46,25 @@ struct net_conn {
    size_t out_len, out_pos, out_cap;
    bool eof;
 
+   int code;
    char error[256];
 };
 
-static void win_error(net_conn *c, const char *doing, DWORD e) {
+// kind: the NET_ERR_* code.
+static void win_error(net_conn *c, int kind, const char *doing, DWORD e) {
    char buf[200] = "";
    DWORD n = FormatMessageA(
        FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, e, 0,
        buf, sizeof(buf), NULL);
    while (n && (buf[n - 1] == '\r' || buf[n - 1] == '\n' || buf[n - 1] == '.'))
       buf[--n] = '\0';
-   snprintf(c->error, sizeof(c->error), "%s%s%s (%lu)", doing,
-            doing[0] ? ": " : "", n ? buf : "error", (unsigned long)e);
+   NET_CONN_FAIL(c, kind, "%s%s%s (%lu)", doing, doing[0] ? ": " : "",
+                 n ? buf : "error", (unsigned long)e);
 }
 
 static void tls_error(net_conn *c, SECURITY_STATUS st) {
    const char *what = NULL;
+   int kind = NET_ERR_CERT;
    switch (st) {
    case SEC_E_UNTRUSTED_ROOT:
    case CERT_E_UNTRUSTEDROOT:
@@ -85,14 +88,16 @@ static void tls_error(net_conn *c, SECURITY_STATUS st) {
       break;
    case SEC_E_ALGORITHM_MISMATCH:
       what = "no common protocol version or cipher";
+      kind = NET_ERR_TLS;
       break;
    default:
+      kind = NET_ERR_TLS;
       break;
    }
    if (what)
-      snprintf(c->error, sizeof(c->error), "TLS: %s", what);
+      NET_CONN_FAIL(c, kind, "TLS: %s", what);
    else
-      win_error(c, "TLS", (DWORD)st);
+      win_error(c, kind, "TLS", (DWORD)st);
 }
 
 /* Lifetime */
@@ -146,6 +151,10 @@ const char *net_conn_error(const net_conn *c) {
    return c->error;
 }
 
+int net_conn_code(const net_conn *c) {
+   return c->code;
+}
+
 void net_conn_wake(net_conn *c) {
    sendto(c->wake, "x", 1, 0, (struct sockaddr *)&c->wake_addr,
           sizeof(c->wake_addr));
@@ -162,6 +171,12 @@ static void drain_wake(net_conn *c) {
    }
 }
 
+// A failed recv or send on the open connection.
+static void io_error(net_conn *c) {
+   DWORD e = (DWORD)WSAGetLastError();
+   win_error(c, e == WSAETIMEDOUT ? NET_ERR_TIMEOUT : NET_ERR_CLOSED, "", e);
+}
+
 /* Sending encrypted records */
 
 // Sends what is left of out. False on a socket error.
@@ -173,7 +188,7 @@ static bool flush_out(net_conn *c) {
       if (r == SOCKET_ERROR) {
          if (WSAGetLastError() == WSAEWOULDBLOCK)
             return true;
-         win_error(c, "", (DWORD)WSAGetLastError());
+         io_error(c);
          return false;
       }
       c->out_pos += (size_t)r;
@@ -196,7 +211,7 @@ static bool conn_reserve(char **buf, size_t *cap, size_t need) {
 // Queues a handshake token for sending.
 static bool queue_out(net_conn *c, const void *data, size_t len) {
    if (!conn_reserve(&c->out, &c->out_cap, c->out_len + len)) {
-      snprintf(c->error, sizeof(c->error), "out of memory");
+      NET_CONN_FAIL(c, NET_ERR_NOMEM, "out of memory");
       return false;
    }
    memcpy(c->out + c->out_len, data, len);
@@ -211,8 +226,8 @@ static bool queue_out(net_conn *c, const void *data, size_t len) {
 static int select_socket(net_conn *c, bool rd, bool wr, int64_t deadline) {
    for (;;) {
       if (InterlockedCompareExchange(&c->cancelled, 0, 0)) {
-         snprintf(c->error, sizeof(c->error), "cancelled");
-         return NET_ERR;
+         NET_CONN_FAIL(c, NET_ERR_CANCELLED, "cancelled");
+         return NET_CONN_ERR;
       }
       struct timeval tv, *ptv = NULL;
       if (deadline >= 0) {
@@ -237,8 +252,8 @@ static int select_socket(net_conn *c, bool rd, bool wr, int64_t deadline) {
       FD_SET(c->sock, &es);
       int r = select(0, &rs, &websocket, &es, ptv);
       if (r == SOCKET_ERROR) {
-         win_error(c, "select", (DWORD)WSAGetLastError());
-         return NET_ERR;
+         win_error(c, NET_ERR_CLOSED, "select", (DWORD)WSAGetLastError());
+         return NET_CONN_ERR;
       }
       int ready = 0;
       if (FD_ISSET(c->wake, &rs)) {
@@ -287,11 +302,11 @@ static long sock_read(net_conn *c, void *buf, size_t n) {
    if (r > 0)
       return r;
    if (r == 0)
-      return NET_EOF;
+      return NET_CONN_EOF;
    if (WSAGetLastError() == WSAEWOULDBLOCK)
-      return NET_AGAIN;
-   win_error(c, "", (DWORD)WSAGetLastError());
-   return NET_ERR;
+      return NET_CONN_AGAIN;
+   io_error(c);
+   return NET_CONN_ERR;
 }
 
 static long sock_write(net_conn *c, const void *buf, size_t n) {
@@ -299,9 +314,9 @@ static long sock_write(net_conn *c, const void *buf, size_t n) {
    if (r >= 0)
       return r;
    if (WSAGetLastError() == WSAEWOULDBLOCK)
-      return NET_AGAIN;
-   win_error(c, "", (DWORD)WSAGetLastError());
-   return NET_ERR;
+      return NET_CONN_AGAIN;
+   io_error(c);
+   return NET_CONN_ERR;
 }
 
 /* TLS */
@@ -311,19 +326,19 @@ static long sock_write(net_conn *c, const void *buf, size_t n) {
     ISC_REQ_CONFIDENTIALITY | ISC_REQ_REPLAY_DETECT |                          \
     ISC_REQ_SEQUENCE_DETECT | ISC_REQ_STREAM)
 
-// Receives more ciphertext into in. NET_AGAIN, NET_EOF, NET_ERR or bytes.
+// Receives more ciphertext into in. NET_CONN_AGAIN, NET_CONN_EOF, NET_CONN_ERR or bytes.
 static long receive_more(net_conn *c) {
    size_t need = c->sizes.cbMaximumMessage
                      ? c->sizes.cbHeader + c->sizes.cbMaximumMessage +
                            c->sizes.cbTrailer
                      : 16384 + 512;
    if (c->in_cap < need && !conn_reserve(&c->in, &c->in_cap, need)) {
-      snprintf(c->error, sizeof(c->error), "out of memory");
-      return NET_ERR;
+      NET_CONN_FAIL(c, NET_ERR_NOMEM, "out of memory");
+      return NET_CONN_ERR;
    }
    if (c->in_len == c->in_cap) {
-      snprintf(c->error, sizeof(c->error), "TLS: record too large");
-      return NET_ERR;
+      NET_CONN_FAIL(c, NET_ERR_TLS, "TLS: record too large");
+      return NET_CONN_ERR;
    }
    long r = sock_read(c, c->in + c->in_len, c->in_cap - c->in_len);
    if (r > 0)
@@ -381,7 +396,7 @@ static bool send_out(net_conn *c, int64_t deadline) {
       if (c->out_pos < c->out_len) {
          int r = select_socket(c, false, true, deadline);
          if (r == 0)
-            snprintf(c->error, sizeof(c->error), "TLS handshake timed out");
+            NET_CONN_FAIL(c, NET_ERR_TIMEOUT, "TLS handshake timed out");
          if (r <= 0)
             return false;
       }
@@ -413,8 +428,8 @@ static bool tls_start(net_conn *c, const char *host, int64_t deadline) {
       if (st == SEC_E_OK)
          break;
       if (st == SEC_I_INCOMPLETE_CREDENTIALS) {
-         snprintf(c->error, sizeof(c->error),
-                  "TLS: the server asks for a client certificate");
+         NET_CONN_FAIL(c, NET_ERR_TLS,
+                       "TLS: the server asks for a client certificate");
          return false;
       }
       if (st != SEC_I_CONTINUE_NEEDED && st != SEC_E_INCOMPLETE_MESSAGE) {
@@ -427,16 +442,16 @@ static bool tls_start(net_conn *c, const char *host, int64_t deadline) {
          long r = receive_more(c);
          if (r > 0)
             break;
-         if (r == NET_EOF) {
-            snprintf(c->error, sizeof(c->error),
-                     "TLS: connection closed during the handshake");
+         if (r == NET_CONN_EOF) {
+            NET_CONN_FAIL(c, NET_ERR_TLS,
+                          "TLS: connection closed during the handshake");
             return false;
          }
-         if (r == NET_ERR)
+         if (r == NET_CONN_ERR)
             return false;
          int w = select_socket(c, true, false, deadline);
          if (w == 0)
-            snprintf(c->error, sizeof(c->error), "TLS handshake timed out");
+            NET_CONN_FAIL(c, NET_ERR_TIMEOUT, "TLS handshake timed out");
          if (w <= 0)
             return false;
       }
@@ -451,7 +466,7 @@ static bool tls_start(net_conn *c, const char *host, int64_t deadline) {
        c->sizes.cbHeader + c->sizes.cbMaximumMessage + c->sizes.cbTrailer;
    if (!conn_reserve(&c->in, &c->in_cap, need) ||
        !conn_reserve(&c->out, &c->out_cap, need)) {
-      snprintf(c->error, sizeof(c->error), "out of memory");
+      NET_CONN_FAIL(c, NET_ERR_NOMEM, "out of memory");
       return false;
    }
    return true;
@@ -487,7 +502,7 @@ static long tls_read(net_conn *c, void *buf, size_t n) {
          return (long)k;
       }
       if (c->eof)
-         return NET_EOF;
+         return NET_CONN_EOF;
       if (c->in_len) {
          SecBuffer b[4] = {{(ULONG)c->in_len, SECBUFFER_DATA, c->in},
                            {0, SECBUFFER_EMPTY, NULL},
@@ -517,16 +532,16 @@ static long tls_read(net_conn *c, void *buf, size_t n) {
          }
          if (st == SEC_I_CONTEXT_EXPIRED) {
             c->eof = true; // close_notify
-            return NET_EOF;
+            return NET_CONN_EOF;
          }
          if (st == SEC_I_RENEGOTIATE) {
             if (!renegotiate(c, b, 4))
-               return NET_ERR;
+               return NET_CONN_ERR;
             continue;
          }
          if (st != SEC_E_INCOMPLETE_MESSAGE) {
             tls_error(c, st);
-            return NET_ERR;
+            return NET_CONN_ERR;
          }
          c->incomplete = true;
       }
@@ -539,9 +554,9 @@ static long tls_read(net_conn *c, void *buf, size_t n) {
 
 static long tls_write(net_conn *c, const void *buf, size_t n) {
    if (!flush_out(c))
-      return NET_ERR;
+      return NET_CONN_ERR;
    if (c->out_pos < c->out_len)
-      return NET_AGAIN;
+      return NET_CONN_AGAIN;
    size_t k = n < c->sizes.cbMaximumMessage ? n : c->sizes.cbMaximumMessage;
    char *p = c->out;
    memcpy(p + c->sizes.cbHeader, buf, k);
@@ -556,12 +571,12 @@ static long tls_write(net_conn *c, const void *buf, size_t n) {
    SECURITY_STATUS st = EncryptMessage(&c->ctx, 0, &desc, 0);
    if (st != SEC_E_OK) {
       tls_error(c, st);
-      return NET_ERR;
+      return NET_CONN_ERR;
    }
    c->out_pos = 0;
    c->out_len = b[0].cbBuffer + b[1].cbBuffer + b[2].cbBuffer;
    if (!flush_out(c))
-      return NET_ERR;
+      return NET_CONN_ERR;
    return (long)k; // taken; the rest of the record goes out from wait
 }
 
@@ -584,7 +599,7 @@ static bool dial_tcp(net_conn *c, const char *host, int port,
    hints.ai_socktype = SOCK_STREAM;
    int gai = getaddrinfo(host, port_str, &hints, &list);
    if (gai != 0) {
-      win_error(c, host, (DWORD)gai);
+      win_error(c, NET_ERR_DNS, host, (DWORD)gai);
       return false;
    }
 
@@ -637,11 +652,11 @@ static bool dial_tcp(net_conn *c, const char *host, int port,
    }
    freeaddrinfo(list);
    if (timed_out) {
-      snprintf(c->error, sizeof(c->error), "connection timed out");
+      NET_CONN_FAIL(c, NET_ERR_TIMEOUT, "connection timed out");
    } else {
       char doing[300];
       snprintf(doing, sizeof(doing), "connect to %s:%d", host, port);
-      win_error(c, doing, last ? last : WSAECONNREFUSED);
+      win_error(c, NET_ERR_CONNECT, doing, last ? last : WSAECONNREFUSED);
    }
    return false;
 }

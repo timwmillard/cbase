@@ -360,7 +360,7 @@ typedef struct {
    pthread_cond_t c;
    bool opened, closed;
    bool free_on_close, free_on_message;
-   int close_code, messages, errors, callbacks_after_close;
+   int close_code, messages, errors, error_code, callbacks_after_close;
    char reason[128], error[256];
    uint8_t *msg;
    size_t msg_len;
@@ -399,22 +399,18 @@ static void on_message(websocket *w, const char *data, size_t len, bool binary,
       websocket_free(w); // from inside a callback: on_close must not follow
 }
 
-static void on_error(websocket *w, const char *message, void *user) {
-   (void)w;
+static void on_close(websocket *w, int code, const char *reason,
+                     const net_error *err, void *user) {
    client *c = user;
    pthread_mutex_lock(&c->m);
    if (c->closed)
       c->callbacks_after_close++;
-   c->errors++;
-   snprintf(c->error, sizeof(c->error), "%s", message);
-   pthread_mutex_unlock(&c->m);
-}
-
-static void on_close(websocket *w, int code, const char *reason, void *user) {
-   client *c = user;
-   pthread_mutex_lock(&c->m);
-   if (c->closed)
-      c->callbacks_after_close++;
+   if (err) {
+      CHECK(err->code != NET_OK && err->message[0]);
+      c->errors++;
+      c->error_code = err->code;
+      snprintf(c->error, sizeof(c->error), "%s", err->message);
+   }
    c->closed = true;
    c->closed_at = now_ms();
    c->close_code = code;
@@ -434,7 +430,6 @@ static websocket_desc client_desc(client *c) {
        .on_open = on_open,
        .on_message = on_message,
        .on_close = on_close,
-       .on_error = on_error,
        .user_data = c,
    };
 }
@@ -631,6 +626,7 @@ static void test_server_drops(void) {
    WAIT(&c, c.closed);
    CHECK(c.close_code == WEBSOCKET_CLOSE_ABNORMAL);
    CHECK(c.errors == 1 && strstr(c.error, "closed by server") != NULL);
+   CHECK(c.error_code == NET_ERR_CLOSED);
    websocket_free(w);
    client_free(&c);
 }
@@ -645,7 +641,7 @@ static void test_refused(void) {
    WAIT(&c, c.closed);
    CHECK(!c.opened);
    CHECK(c.close_code == WEBSOCKET_CLOSE_ABNORMAL);
-   CHECK(c.errors == 1);
+   CHECK(c.errors == 1 && c.error_code == NET_ERR_CONNECT);
    websocket_free(w);
    client_free(&c);
 }
@@ -658,7 +654,7 @@ static void test_handshake_timeout(void) {
    websocket *w = open_to(d, "/hang");
    WAIT(&c, c.closed);
    int64_t took = now_ms() - start;
-   CHECK(!c.opened && c.errors == 1);
+   CHECK(!c.opened && c.errors == 1 && c.error_code == NET_ERR_TIMEOUT);
    CHECK(c.close_code == WEBSOCKET_CLOSE_ABNORMAL);
    CHECK(took >= 250 && took < 3000);
    websocket_free(w);
@@ -755,6 +751,7 @@ static void test_protocol_errors(void) {
    CHECK(websocket_send_text(w, "big:2000", 8));
    WAIT(&c, c.closed);
    CHECK(c.messages == 1 && c.errors == 1);
+   CHECK(c.error_code == NET_ERR_TOO_LARGE);
    CHECK(c.close_code == WEBSOCKET_CLOSE_TOO_BIG);
    websocket_free(w);
    client_free(&c);
@@ -765,6 +762,7 @@ static void test_protocol_errors(void) {
    CHECK(websocket_send_text(w, "bad-utf8", 8));
    WAIT(&c, c.closed);
    CHECK(c.messages == 0 && c.errors == 1);
+   CHECK(c.error_code == NET_ERR_PROTOCOL);
    CHECK(c.close_code == WEBSOCKET_CLOSE_INVALID_DATA);
    websocket_free(w);
    client_free(&c);
@@ -864,6 +862,7 @@ static void test_no_pong(void) {
    WAIT_FOR(&c, 3, c.closed);
    int64_t took = now_ms() - start;
    CHECK(c.errors == 1 && strstr(c.error, "no pong") != NULL);
+   CHECK(c.error_code == NET_ERR_TIMEOUT);
    CHECK(c.close_code == WEBSOCKET_CLOSE_ABNORMAL);
    CHECK(took >= 200 && took < 1500);
    websocket_free(w);

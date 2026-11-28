@@ -20,7 +20,7 @@
 #include "net_sys.h"
 
 // Bytes handed to nw_connection_send and not yet confirmed. Above this,
-// write returns NET_AGAIN.
+// write returns NET_CONN_AGAIN.
 #define SEND_LIMIT (1u << 20)
 #define RECEIVE_MAX 65536
 
@@ -39,6 +39,7 @@ struct net_conn {
    size_t in_len, in_pos, in_cap;
    size_t send_bytes;
 
+   int code;
    char error[256];
 };
 
@@ -53,6 +54,10 @@ net_conn *net_conn_new(void) {
 
 const char *net_conn_error(const net_conn *c) {
    return c->error;
+}
+
+int net_conn_code(const net_conn *c) {
+   return c->code;
 }
 
 /* Errors */
@@ -78,29 +83,53 @@ static const char *tls_error_string(int code) {
    }
 }
 
-// Caller holds lock. Keeps the first error.
-static void set_error(net_conn *c, nw_error_t error, const char *message) {
+static bool is_cert_error(int code) {
+   switch (code) {
+   case -9807: // errSSLXCertChainInvalid
+   case -9808: // errSSLBadCert
+   case -9812: // errSSLUnknownRootCert
+   case -9813: // errSSLNoRootCert
+   case -9814: // errSSLCertExpired
+   case -9815: // errSSLCertNotYetValid
+   case -9825: // errSSLPeerBadCert
+   case -9843: // errSSLHostNameMismatch
+      return true;
+   default:
+      return false;
+   }
+}
+
+// Caller holds lock. Keeps the first error. kind is the NET_ERR_* code for
+// message.
+static void set_error(net_conn *c, nw_error_t error, int kind,
+                      const char *message) {
    if (c->error[0])
       return;
    if (message || !error) {
-      snprintf(c->error, sizeof(c->error), "%s",
-               message ? message : "connection failed");
+      if (!message && c->ready)
+         kind = NET_ERR_CLOSED;
+      NET_CONN_FAIL(c, kind, "%s", message ? message : "connection failed");
       return;
    }
    int code = nw_error_get_error_code(error);
    switch (nw_error_get_error_domain(error)) {
    case nw_error_domain_posix:
-      snprintf(c->error, sizeof(c->error), "%s", strerror(code));
+      NET_CONN_FAIL(c,
+                    code == ETIMEDOUT ? NET_ERR_TIMEOUT
+                    : c->ready        ? NET_ERR_CLOSED
+                                      : NET_ERR_CONNECT,
+                    "%s", strerror(code));
       break;
    case nw_error_domain_dns:
-      snprintf(c->error, sizeof(c->error), "DNS lookup failed (%d)", code);
+      NET_CONN_FAIL(c, NET_ERR_DNS, "DNS lookup failed (%d)", code);
       break;
    case nw_error_domain_tls:
-      snprintf(c->error, sizeof(c->error), "TLS: %s (%d)",
-               tls_error_string(code), code);
+      NET_CONN_FAIL(c, is_cert_error(code) ? NET_ERR_CERT : NET_ERR_TLS,
+                    "TLS: %s (%d)", tls_error_string(code), code);
       break;
    default:
-      snprintf(c->error, sizeof(c->error), "network error %d", code);
+      NET_CONN_FAIL(c, c->ready ? NET_ERR_CLOSED : NET_ERR_CONNECT,
+                    "network error %d", code);
       break;
    }
 }
@@ -132,7 +161,7 @@ static void on_state(net_conn *c, nw_connection_state_t state,
       // Network.framework would keep retrying (e.g. connection refused);
       // the caller decides when to try again.
    case nw_connection_state_failed:
-      set_error(c, error, NULL);
+      set_error(c, error, NET_ERR_CONNECT, NULL);
       if (!c->failed) {
          c->failed = true;
          nw_connection_cancel(c->conn);
@@ -154,7 +183,7 @@ bool net_conn_dial(net_conn *c, const char *host, int port, bool tls,
    snprintf(port_str, sizeof(port_str), "%d", port);
    nw_endpoint_t endpoint = nw_endpoint_create_host(host, port_str);
    if (!endpoint) {
-      snprintf(c->error, sizeof(c->error), "bad host name");
+      NET_CONN_FAIL(c, NET_ERR_DNS, "bad host name");
       return false;
    }
 
@@ -188,7 +217,7 @@ bool net_conn_dial(net_conn *c, const char *host, int port, bool tls,
    bool ok = false;
    for (;;) {
       if (c->cancelled) {
-         snprintf(c->error, sizeof(c->error), "cancelled");
+         NET_CONN_FAIL(c, NET_ERR_CANCELLED, "cancelled");
          break;
       }
       if (c->failed)
@@ -198,7 +227,7 @@ bool net_conn_dial(net_conn *c, const char *host, int port, bool tls,
          break;
       }
       if (!cond_wait(c, deadline)) {
-         snprintf(c->error, sizeof(c->error), "connection timed out");
+         NET_CONN_FAIL(c, NET_ERR_TIMEOUT, "connection timed out");
          break;
       }
    }
@@ -240,7 +269,7 @@ static void issue_receive(net_conn *c) {
                   cap *= 2;
                uint8_t *p = cap > c->in_cap ? realloc(c->in, cap) : c->in;
                if (!p) {
-                  set_error(c, NULL, "out of memory");
+                  set_error(c, NULL, NET_ERR_NOMEM, "out of memory");
                   c->failed = true;
                   size = 0;
                } else {
@@ -262,7 +291,7 @@ static void issue_receive(net_conn *c) {
             }
          }
          if (error) {
-            set_error(c, error, NULL);
+            set_error(c, error, NET_ERR_CONNECT, NULL);
             c->failed = true;
          } else if (is_complete &&
                     (!size || !context ||
@@ -287,11 +316,11 @@ long net_conn_read(net_conn *c, void *buf, size_t n) {
       c->in_pos += k;
       r = (long)k;
    } else if (c->failed) {
-      r = NET_ERR;
+      r = NET_CONN_ERR;
    } else if (c->eof) {
-      r = NET_EOF;
+      r = NET_CONN_EOF;
    } else {
-      r = NET_AGAIN;
+      r = NET_CONN_AGAIN;
    }
    bool receive = claim_receive(c);
    pthread_mutex_unlock(&c->lock);
@@ -306,11 +335,11 @@ long net_conn_write(net_conn *c, const void *buf, size_t n) {
    pthread_mutex_lock(&c->lock);
    if (c->failed) {
       pthread_mutex_unlock(&c->lock);
-      return NET_ERR;
+      return NET_CONN_ERR;
    }
    if (c->send_bytes >= SEND_LIMIT) {
       pthread_mutex_unlock(&c->lock);
-      return NET_AGAIN;
+      return NET_CONN_AGAIN;
    }
    size_t k = n < SEND_LIMIT ? n : SEND_LIMIT;
    c->send_bytes += k;
@@ -325,7 +354,7 @@ long net_conn_write(net_conn *c, const void *buf, size_t n) {
                         pthread_mutex_lock(&c->lock);
                         c->send_bytes -= k;
                         if (error) {
-                           set_error(c, error, NULL);
+                           set_error(c, error, NET_ERR_CONNECT, NULL);
                            c->failed = true;
                         }
                         c->pending--;
@@ -343,8 +372,8 @@ int net_conn_wait(net_conn *c, int events, int64_t deadline) {
    int ready = 0;
    for (;;) {
       if (c->cancelled) {
-         snprintf(c->error, sizeof(c->error), "cancelled");
-         ready = NET_ERR;
+         NET_CONN_FAIL(c, NET_ERR_CANCELLED, "cancelled");
+         ready = NET_CONN_ERR;
          break;
       }
       if (c->woken) {

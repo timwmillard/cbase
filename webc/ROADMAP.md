@@ -157,7 +157,7 @@ callback takes the parser.
 
 ### Error codes
 
-- [ ] Errors are strings only, so a UI can't choose a message or decide
+- [x] Errors are strings only, so a UI can't choose a message or decide
       whether to reconnect. Add:
 
       ```c
@@ -168,11 +168,16 @@ callback takes the parser.
       ```
 
       Codes: `NET_ERR_DNS`, `_CONNECT`, `_TLS`, `_CERT`, `_TIMEOUT`,
-      `_CANCELLED`, `_PROTOCOL`, `_TOO_LARGE`, `_NOMEM`. Rename the internal
+      `_CLOSED`, `_PROTOCOL`, `_TOO_LARGE`, `_NOMEM`. Rename the internal
       `net_conn` results (`NET_AGAIN`, `NET_ERR`, `NET_EOF`) to `NET_CONN_*`
       so they don't read as public codes.
-- [ ] `http on_done(h, const net_error *err, ud)`, `err` NULL on success.
-- [ ] **WS: fold `on_error` into `on_close(w, code, reason, const net_error
+      Done, with two changes: `_CLOSED` (connection lost or closed early, the
+      main "reconnect" case) was added, and `_CANCELLED` stayed internal
+      (`net_conn.h`), since `*_free` reports nothing and `websocket_close`
+      before open is a clean close. Each backend sets the code where it sets
+      the message (`NET_CONN_FAIL`); `net_conn_code()` reads it.
+- [x] `http on_done(h, const net_error *err, ud)`, `err` NULL on success.
+- [x] **WS: fold `on_error` into `on_close(w, code, reason, const net_error
       *err)`.** wobble has to dedupe error-then-close by hand
       (`report_close`); one terminal callback removes that.
 
@@ -297,8 +302,8 @@ WebSocket vs the browser's `WebSocket`:
 | `new WebSocket(url, protocols)` | `websocket_start(desc, &{url, protocols})` | ✓ |
 | `onopen` | `on_open` | ✓ |
 | `onmessage` (string / ArrayBuffer) | `on_message(data, len, binary)` | ✓ |
-| `onerror` (no detail), then `onclose` | `on_error(message)`, then `on_close` | ✓ same order; folding them (section 1) loses nothing, the browser's onerror says nothing |
-| `onclose(code, reason, wasClean)` | `on_close(code, reason)` | ~ no `wasClean`; 1006 carries it |
+| `onerror` (no detail), then `onclose` | `on_close(code, reason, err)` | ✓ folded (section 1); the browser's onerror says nothing, so `err` is synthesised |
+| `onclose(code, reason, wasClean)` | `on_close(code, reason, err)` | ✓ `err == NULL` is `wasClean` |
 | `send()` / `close(code, reason)` | `websocket_send_*` / `websocket_close` | ✓ both refuse before open |
 | `protocol` (negotiated) | missing | section 1 |
 | `bufferedAmount` | missing | section 4 |
@@ -310,7 +315,7 @@ HTTP vs `fetch`:
 | fetch | net.h | |
 | ----- | ----- | - |
 | `fetch(url, {method, headers, body})` | `http_start(desc, &{url, method, headers, body})` | ✓ |
-| rejects only on network error; 404 resolves | `on_done(error)`; non-2xx is not an error | ✓ |
+| rejects only on network error; 404 resolves | `on_done(err)`; non-2xx is not an error | ✓ |
 | `AbortController` | `http_free` | ✓ |
 | `response.body` stream | `on_data` | ✓ (see the streaming caveat below) |
 | `response.text()` / `.json()` | missing | section 1, buffered responses |
@@ -411,8 +416,8 @@ into curl or libuv:
 Browser parity first: the items that make native behave like `fetch` /
 `WebSocket` by default, so code written once works on both.
 
-1. CUI `cui_app_wake`
-2. Error codes and the single terminal callback (http + websocket)
+1. CUI `cui_app_wake` (upstream: CUI is vendored in `base_cui/deps/CUI`)
+2. ~~Error codes and the single terminal callback (http + websocket)~~ done
 3. Buffered responses
 4. Redirects
 5. Negotiated subprotocol on open, `websocket_buffered_amount`
