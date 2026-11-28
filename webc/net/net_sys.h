@@ -6,6 +6,8 @@
 #ifndef NET_SYS_H
 #define NET_SYS_H
 
+#include "net_internal.h"
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -27,21 +29,21 @@ typedef pthread_mutex_t net_mutex;
 #define NET_THREAD_LOCAL _Thread_local
 #endif
 
-void net_mutex_init(net_mutex *m);
-void net_mutex_destroy(net_mutex *m);
-void net_mutex_lock(net_mutex *m);
-void net_mutex_unlock(net_mutex *m);
+NET_INTERNAL void net_mutex_init(net_mutex *m);
+NET_INTERNAL void net_mutex_destroy(net_mutex *m);
+NET_INTERNAL void net_mutex_lock(net_mutex *m);
+NET_INTERNAL void net_mutex_unlock(net_mutex *m);
 
 // Runs fn(arg) on a new detached thread, with SIGPIPE blocked on POSIX.
-bool net_thread_start(void (*fn)(void *), void *arg);
+NET_INTERNAL bool net_thread_start(void (*fn)(void *), void *arg);
 
-int64_t net_now_ms(void);
+NET_INTERNAL int64_t net_now_ms(void);
 // From the OS's random source; good enough for masks and nonces.
-void net_random(void *out, size_t n);
+NET_INTERNAL void net_random(void *out, size_t n);
 
 // NULL-terminated string lists, copied for the network thread. *ok becomes
 // false when out of memory.
-char **net_strv_copy(const char *const *list, bool *ok);
-void net_strv_free(char **list);
+NET_INTERNAL char **net_strv_copy(const char *const *list, bool *ok);
+NET_INTERNAL void net_strv_free(char **list);
 
 #endif

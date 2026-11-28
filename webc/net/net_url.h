@@ -3,6 +3,8 @@
 #ifndef NET_URL_H
 #define NET_URL_H
 
+#include "net_internal.h"
+
 #include <stdbool.h>
 #include <stddef.h>
 
@@ -18,9 +20,9 @@ typedef struct {
 } net_url;
 
 // 0 on success, -1 for anything that isn't a usable URL of the four schemes.
-int net_url_parse(const char *url, net_url *u);
+NET_INTERNAL int net_url_parse(const char *url, net_url *u);
 // The Host header value: brackets for IPv6, the port unless it's the default.
 // Returns the length, or -1 if it doesn't fit.
-int net_url_host_header(const net_url *u, char *out, size_t cap);
+NET_INTERNAL int net_url_host_header(const net_url *u, char *out, size_t cap);
 
 #endif

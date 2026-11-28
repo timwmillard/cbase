@@ -22,3 +22,8 @@
 #define _DARWIN_C_SOURCE // SO_NOSIGPIPE
 #endif
 #endif
+
+// Everything but the API in net.h has internal linkage (see net_internal.h).
+#ifdef WEBC_IMPLEMENTATION
+#define NET_INTERNAL static
+#endif

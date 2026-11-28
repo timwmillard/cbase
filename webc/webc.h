@@ -23,6 +23,11 @@
 #endif
 #endif
 
+// Everything but the API in net.h has internal linkage (see net_internal.h).
+#ifdef WEBC_IMPLEMENTATION
+#define NET_INTERNAL static
+#endif
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -227,6 +232,26 @@ void event_source_free(event_source_parser *p);
 #ifndef NET_SYS_H
 #define NET_SYS_H
 
+/* net_internal.h — NET_INTERNAL marks the functions the net/ sources share
+ * with each other but not with apps.
+ *
+ * In the multi-file build it is empty, so they are ordinary extern functions
+ * and the tests can reach the protocol code. webc.h defines it as static
+ * first (net/webc_preamble.h): a later definition without a storage class
+ * takes the internal linkage of that declaration, so the generated header
+ * exports only the API in net.h.
+ */
+
+#ifndef NET_INTERNAL_H
+#define NET_INTERNAL_H
+
+#ifndef NET_INTERNAL
+#define NET_INTERNAL
+#endif
+
+#endif
+/* -- end net/net_internal.h -- */
+
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -245,22 +270,22 @@ typedef pthread_mutex_t net_mutex;
 #define NET_THREAD_LOCAL _Thread_local
 #endif
 
-void net_mutex_init(net_mutex *m);
-void net_mutex_destroy(net_mutex *m);
-void net_mutex_lock(net_mutex *m);
-void net_mutex_unlock(net_mutex *m);
+NET_INTERNAL void net_mutex_init(net_mutex *m);
+NET_INTERNAL void net_mutex_destroy(net_mutex *m);
+NET_INTERNAL void net_mutex_lock(net_mutex *m);
+NET_INTERNAL void net_mutex_unlock(net_mutex *m);
 
 // Runs fn(arg) on a new detached thread, with SIGPIPE blocked on POSIX.
-bool net_thread_start(void (*fn)(void *), void *arg);
+NET_INTERNAL bool net_thread_start(void (*fn)(void *), void *arg);
 
-int64_t net_now_ms(void);
+NET_INTERNAL int64_t net_now_ms(void);
 // From the OS's random source; good enough for masks and nonces.
-void net_random(void *out, size_t n);
+NET_INTERNAL void net_random(void *out, size_t n);
 
 // NULL-terminated string lists, copied for the network thread. *ok becomes
 // false when out of memory.
-char **net_strv_copy(const char *const *list, bool *ok);
-void net_strv_free(char **list);
+NET_INTERNAL char **net_strv_copy(const char *const *list, bool *ok);
+NET_INTERNAL void net_strv_free(char **list);
 
 #endif
 /* -- end net/net_sys.h -- */
@@ -444,6 +469,7 @@ void net_strv_free(char **list) {
 #define NET_URL_H
 
 
+
 typedef enum { NET_HTTP, NET_WS } net_scheme;
 
 typedef struct {
@@ -456,10 +482,10 @@ typedef struct {
 } net_url;
 
 // 0 on success, -1 for anything that isn't a usable URL of the four schemes.
-int net_url_parse(const char *url, net_url *u);
+NET_INTERNAL int net_url_parse(const char *url, net_url *u);
 // The Host header value: brackets for IPv6, the port unless it's the default.
 // Returns the length, or -1 if it doesn't fit.
-int net_url_host_header(const net_url *u, char *out, size_t cap);
+NET_INTERNAL int net_url_host_header(const net_url *u, char *out, size_t cap);
 
 #endif
 /* -- end net/net_url.h -- */
@@ -578,6 +604,7 @@ int net_url_host_header(const net_url *u, char *out, size_t cap) {
 #define NET_CONN_H
 
 
+
 typedef struct net_conn net_conn;
 
 // Results of read and write besides a byte count.
@@ -586,41 +613,42 @@ enum { NET_AGAIN = 0, NET_ERR = -1, NET_EOF = -2 };
 // Events for wait.
 enum { NET_READ = 1, NET_WRITE = 2, NET_WAKE = 4 };
 
-net_conn *net_conn_new(void);
+NET_INTERNAL net_conn *net_conn_new(void);
 
 // Resolves host and connects, then does the TLS handshake and verifies the
 // certificate against host when tls is set. False with net_conn_error set.
-bool net_conn_dial(net_conn *c, const char *host, int port, bool tls,
-                   int64_t deadline);
+NET_INTERNAL bool net_conn_dial(net_conn *c, const char *host, int port,
+                                bool tls, int64_t deadline);
 
 // > 0: bytes read. NET_AGAIN: nothing yet, wait for NET_READ. NET_EOF: the
 // peer closed the connection. NET_ERR: see net_conn_error.
-long net_conn_read(net_conn *c, void *buf, size_t n);
+NET_INTERNAL long net_conn_read(net_conn *c, void *buf, size_t n);
 // > 0: bytes taken. NET_AGAIN: wait for NET_WRITE. NET_ERR.
-long net_conn_write(net_conn *c, const void *buf, size_t n);
+NET_INTERNAL long net_conn_write(net_conn *c, const void *buf, size_t n);
 
 // Waits for any of events (NET_READ, NET_WRITE). Returns the events that are
 // ready, possibly with NET_WAKE, 0 at the deadline, or NET_ERR when the
 // connection was cancelled or poll itself failed. A ready event means "try
 // the call again", not that it will move bytes.
-int net_conn_wait(net_conn *c, int events, int64_t deadline);
+NET_INTERNAL int net_conn_wait(net_conn *c, int events, int64_t deadline);
 
 // Any thread: makes the current or next wait return NET_WAKE.
-void net_conn_wake(net_conn *c);
+NET_INTERNAL void net_conn_wake(net_conn *c);
 // Any thread: makes dial and wait fail with "cancelled" from now on.
-void net_conn_cancel(net_conn *c);
+NET_INTERNAL void net_conn_cancel(net_conn *c);
 
 // Blocking helpers for request / response phases, on top of the above;
 // wake-ups are ignored. write_all: false on error or at the deadline
 // ("timed out"). read_some: > 0, NET_EOF or NET_ERR (also at the deadline).
-bool net_conn_write_all(net_conn *c, const void *buf, size_t n,
+NET_INTERNAL bool net_conn_write_all(net_conn *c, const void *buf, size_t n,
                         int64_t deadline);
-long net_conn_read_some(net_conn *c, void *buf, size_t n, int64_t deadline);
+NET_INTERNAL long net_conn_read_some(net_conn *c, void *buf, size_t n,
+                                     int64_t deadline);
 
 // Why the last call failed.
-const char *net_conn_error(const net_conn *c);
+NET_INTERNAL const char *net_conn_error(const net_conn *c);
 
-void net_conn_free(net_conn *c);
+NET_INTERNAL void net_conn_free(net_conn *c);
 
 #endif
 /* -- end net/net_conn.h -- */
@@ -2282,28 +2310,32 @@ long net_conn_read_some(net_conn *c, void *buf, size_t n, int64_t deadline) {
 
 
 
-void websocket_sha1(const void *data, size_t len, uint8_t out[20]);
+
+NET_INTERNAL void websocket_sha1(const void *data, size_t len, uint8_t out[20]);
 // out needs 4 * ((len + 2) / 3) + 1 bytes; it is NUL-terminated. Returns the
 // length without the NUL.
-size_t websocket_base64_encode(const uint8_t *in, size_t len, char *out);
+NET_INTERNAL size_t websocket_base64_encode(const uint8_t *in, size_t len,
+                                            char *out);
 
 // Sec-WebSocket-Key from 16 random bytes.
-void websocket_make_key(const uint8_t random[16], char key[25]);
+NET_INTERNAL void websocket_make_key(const uint8_t random[16], char key[25]);
 // The Sec-WebSocket-Accept a server must answer for key.
-void websocket_accept_key(const char *key, char accept[29]);
+NET_INTERNAL void websocket_accept_key(const char *key, char accept[29]);
 
 // The client's upgrade request. headers ("Name: value") and protocols are
 // NULL-terminated and may be NULL. Returns the length, or -1 if it doesn't
 // fit or a header contains a line break.
-int websocket_build_request(char *out, size_t cap, const net_url *u,
-                            const char *key, const char *const *headers,
-                            const char *const *protocols);
+NET_INTERNAL int websocket_build_request(char *out, size_t cap,
+                                         const net_url *u, const char *key,
+                                         const char *const *headers,
+                                         const char *const *protocols);
 
 // Checks the server's answer to the upgrade request. 1: accepted, *consumed
 // is the length of the HTTP response (frames may follow it in buf). 0: not
 // complete yet. -1: refused, with the reason in err.
-int websocket_parse_response(const char *buf, size_t len, const char *key,
-                             size_t *consumed, char *err, size_t err_cap);
+NET_INTERNAL int websocket_parse_response(const char *buf, size_t len,
+                                          const char *key, size_t *consumed,
+                                          char *err, size_t err_cap);
 
 enum {
    WEBSOCKET_OP_CONT = 0x0,
@@ -2318,12 +2350,14 @@ enum {
 
 // Writes one final frame to out, which needs len + WEBSOCKET_FRAME_HEADER_MAX
 // bytes. Clients pass a mask; servers pass NULL. Returns the frame's length.
-size_t websocket_frame_encode(uint8_t *out, int opcode, const void *payload,
-                              size_t len, const uint8_t mask[4]);
+NET_INTERNAL size_t websocket_frame_encode(uint8_t *out, int opcode,
+                                           const void *payload, size_t len,
+                                           const uint8_t mask[4]);
 // The payload of a close frame: code then reason, truncated to fit 125 bytes.
-size_t websocket_close_payload(uint8_t out[125], int code, const char *reason);
+NET_INTERNAL size_t websocket_close_payload(uint8_t out[125], int code,
+                                            const char *reason);
 
-bool websocket_utf8_valid(const uint8_t *s, size_t len);
+NET_INTERNAL bool websocket_utf8_valid(const uint8_t *s, size_t len);
 
 typedef enum {
    WEBSOCKET_EV_NONE, // need more bytes
@@ -2356,14 +2390,15 @@ typedef struct {
    char reason[124];
 } websocket_reader;
 
-void websocket_reader_init(websocket_reader *r, bool server,
+NET_INTERNAL void websocket_reader_init(websocket_reader *r, bool server,
                            size_t max_message);
-void websocket_reader_free(websocket_reader *r);
+NET_INTERNAL void websocket_reader_free(websocket_reader *r);
 // False when out of memory.
-bool websocket_reader_feed(websocket_reader *r, const void *data, size_t len);
+NET_INTERNAL bool websocket_reader_feed(websocket_reader *r, const void *data,
+                                        size_t len);
 // The next event. Its data stays valid until the next call to next or feed.
 // After WEBSOCKET_EV_ERROR the reader must not be used again.
-websocket_event websocket_reader_next(websocket_reader *r);
+NET_INTERNAL websocket_event websocket_reader_next(websocket_reader *r);
 
 #endif
 /* -- end net/websocket_proto.h -- */
@@ -3382,13 +3417,14 @@ void websocket_free(websocket *w) {
 
 
 
+
 #define HTTP_HEAD_MAX 65536
 
 // The request head: request line, Host, the caller's headers ("Name: value",
 // NULL-terminated, may be NULL), a User-Agent unless one was given,
 // Content-Length when has_body, and Connection: close. Returns the length, or
 // -1 if it doesn't fit or a header contains a line break.
-int http_build_request(char *out, size_t cap, const char *method,
+NET_INTERNAL int http_build_request(char *out, size_t cap, const char *method,
                        const net_url *u, const char *const *headers,
                        bool has_body, size_t body_len);
 
@@ -3410,14 +3446,15 @@ typedef struct {
 // Parses a response head at the start of buf. 1: complete, *consumed is its
 // length (the body follows). 0: not complete yet. -1: malformed, with the
 // reason in err. head_request: the request was HEAD, so there is no body.
-int http_parse_head(const char *buf, size_t len, bool head_request,
+NET_INTERNAL int http_parse_head(const char *buf, size_t len, bool head_request,
                     http_head *h, size_t *consumed, char *err,
                     size_t err_cap);
 
 // The value of header name (case-insensitive) in a block of header lines,
 // trimmed, or NULL. Not NUL-terminated: *len is its length.
-const char *http_header_find(const char *headers, size_t headers_len,
-                             const char *name, size_t *len);
+NET_INTERNAL const char *http_header_find(const char *headers,
+                                          size_t headers_len, const char *name,
+                                          size_t *len);
 
 typedef struct {
    http_body_kind kind;
@@ -3428,11 +3465,11 @@ typedef struct {
    bool done;
 } http_body;
 
-void http_body_init(http_body *b, const http_head *h);
+NET_INTERNAL void http_body_init(http_body *b, const http_head *h);
 // Decodes the start of in. Returns how much of in it used, or -1 for a
 // malformed body; *data / *data_len are body bytes inside in (possibly
 // none). Call again with the rest until all of in is used or b->done.
-long http_body_decode(http_body *b, const char *in, size_t len,
+NET_INTERNAL long http_body_decode(http_body *b, const char *in, size_t len,
                       const char **data, size_t *data_len);
 
 #endif

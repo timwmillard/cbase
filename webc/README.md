@@ -244,6 +244,7 @@ webc_phx.h          Phoenix Channels framing
 tests/              tests for the single-file headers
 net/                the sources of webc.h:
   net.h               the public API: http, websocket and event_source
+  net_internal.h      NET_INTERNAL: static in webc.h, extern for the tests
   net_sys.h/.c        mutexes, threads, monotonic clock, random bytes
   net_url.h/.c        http:// https:// ws:// wss:// URL parsing
   net_conn.h          the core: one TCP or TLS byte stream (internal)

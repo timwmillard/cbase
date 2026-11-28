@@ -185,12 +185,11 @@ webc should too, without a blocking call.
 
 ### Symbol visibility
 
-- [ ] Internal symbols leak from the amalgamation (`net_conn_*`,
-      `net_url_*`, `net_mutex_*`, `net_strv_*`, `websocket_sha1`,
-      `websocket_base64_encode`, `websocket_frame_encode`, `http_build_request`,
-      `http_parse_head`, ...). Mark them `NET_INTERNAL`: `static` in the
-      single header, `extern` in the multi-file build so the tests still
-      reach the `*_proto` code.
+- [x] Internal functions are marked `NET_INTERNAL` (`net/net_internal.h`):
+      `static` in `webc.h`, extern in the multi-file build so the tests reach
+      the protocol code. `webc.h` exports only the 11 functions in `net.h`;
+      every public name starts with `http`, `websocket`, `event_source` or
+      `net` (`NET_BACKEND_UNIX`, `NET_LIBSSL`).
 
 ### Smaller fixes
 

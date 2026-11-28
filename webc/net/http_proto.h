@@ -6,6 +6,8 @@
 #ifndef HTTP_PROTO_H
 #define HTTP_PROTO_H
 
+#include "net_internal.h"
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -18,7 +20,7 @@
 // NULL-terminated, may be NULL), a User-Agent unless one was given,
 // Content-Length when has_body, and Connection: close. Returns the length, or
 // -1 if it doesn't fit or a header contains a line break.
-int http_build_request(char *out, size_t cap, const char *method,
+NET_INTERNAL int http_build_request(char *out, size_t cap, const char *method,
                        const net_url *u, const char *const *headers,
                        bool has_body, size_t body_len);
 
@@ -40,14 +42,15 @@ typedef struct {
 // Parses a response head at the start of buf. 1: complete, *consumed is its
 // length (the body follows). 0: not complete yet. -1: malformed, with the
 // reason in err. head_request: the request was HEAD, so there is no body.
-int http_parse_head(const char *buf, size_t len, bool head_request,
+NET_INTERNAL int http_parse_head(const char *buf, size_t len, bool head_request,
                     http_head *h, size_t *consumed, char *err,
                     size_t err_cap);
 
 // The value of header name (case-insensitive) in a block of header lines,
 // trimmed, or NULL. Not NUL-terminated: *len is its length.
-const char *http_header_find(const char *headers, size_t headers_len,
-                             const char *name, size_t *len);
+NET_INTERNAL const char *http_header_find(const char *headers,
+                                          size_t headers_len, const char *name,
+                                          size_t *len);
 
 typedef struct {
    http_body_kind kind;
@@ -58,11 +61,11 @@ typedef struct {
    bool done;
 } http_body;
 
-void http_body_init(http_body *b, const http_head *h);
+NET_INTERNAL void http_body_init(http_body *b, const http_head *h);
 // Decodes the start of in. Returns how much of in it used, or -1 for a
 // malformed body; *data / *data_len are body bytes inside in (possibly
 // none). Call again with the rest until all of in is used or b->done.
-long http_body_decode(http_body *b, const char *in, size_t len,
+NET_INTERNAL long http_body_decode(http_body *b, const char *in, size_t len,
                       const char **data, size_t *data_len);
 
 #endif

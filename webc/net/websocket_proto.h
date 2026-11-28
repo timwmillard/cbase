@@ -6,34 +6,39 @@
 #ifndef WEBSOCKET_PROTO_H
 #define WEBSOCKET_PROTO_H
 
+#include "net_internal.h"
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
 #include "net_url.h"
 
-void websocket_sha1(const void *data, size_t len, uint8_t out[20]);
+NET_INTERNAL void websocket_sha1(const void *data, size_t len, uint8_t out[20]);
 // out needs 4 * ((len + 2) / 3) + 1 bytes; it is NUL-terminated. Returns the
 // length without the NUL.
-size_t websocket_base64_encode(const uint8_t *in, size_t len, char *out);
+NET_INTERNAL size_t websocket_base64_encode(const uint8_t *in, size_t len,
+                                            char *out);
 
 // Sec-WebSocket-Key from 16 random bytes.
-void websocket_make_key(const uint8_t random[16], char key[25]);
+NET_INTERNAL void websocket_make_key(const uint8_t random[16], char key[25]);
 // The Sec-WebSocket-Accept a server must answer for key.
-void websocket_accept_key(const char *key, char accept[29]);
+NET_INTERNAL void websocket_accept_key(const char *key, char accept[29]);
 
 // The client's upgrade request. headers ("Name: value") and protocols are
 // NULL-terminated and may be NULL. Returns the length, or -1 if it doesn't
 // fit or a header contains a line break.
-int websocket_build_request(char *out, size_t cap, const net_url *u,
-                            const char *key, const char *const *headers,
-                            const char *const *protocols);
+NET_INTERNAL int websocket_build_request(char *out, size_t cap,
+                                         const net_url *u, const char *key,
+                                         const char *const *headers,
+                                         const char *const *protocols);
 
 // Checks the server's answer to the upgrade request. 1: accepted, *consumed
 // is the length of the HTTP response (frames may follow it in buf). 0: not
 // complete yet. -1: refused, with the reason in err.
-int websocket_parse_response(const char *buf, size_t len, const char *key,
-                             size_t *consumed, char *err, size_t err_cap);
+NET_INTERNAL int websocket_parse_response(const char *buf, size_t len,
+                                          const char *key, size_t *consumed,
+                                          char *err, size_t err_cap);
 
 enum {
    WEBSOCKET_OP_CONT = 0x0,
@@ -48,12 +53,14 @@ enum {
 
 // Writes one final frame to out, which needs len + WEBSOCKET_FRAME_HEADER_MAX
 // bytes. Clients pass a mask; servers pass NULL. Returns the frame's length.
-size_t websocket_frame_encode(uint8_t *out, int opcode, const void *payload,
-                              size_t len, const uint8_t mask[4]);
+NET_INTERNAL size_t websocket_frame_encode(uint8_t *out, int opcode,
+                                           const void *payload, size_t len,
+                                           const uint8_t mask[4]);
 // The payload of a close frame: code then reason, truncated to fit 125 bytes.
-size_t websocket_close_payload(uint8_t out[125], int code, const char *reason);
+NET_INTERNAL size_t websocket_close_payload(uint8_t out[125], int code,
+                                            const char *reason);
 
-bool websocket_utf8_valid(const uint8_t *s, size_t len);
+NET_INTERNAL bool websocket_utf8_valid(const uint8_t *s, size_t len);
 
 typedef enum {
    WEBSOCKET_EV_NONE, // need more bytes
@@ -86,13 +93,14 @@ typedef struct {
    char reason[124];
 } websocket_reader;
 
-void websocket_reader_init(websocket_reader *r, bool server,
+NET_INTERNAL void websocket_reader_init(websocket_reader *r, bool server,
                            size_t max_message);
-void websocket_reader_free(websocket_reader *r);
+NET_INTERNAL void websocket_reader_free(websocket_reader *r);
 // False when out of memory.
-bool websocket_reader_feed(websocket_reader *r, const void *data, size_t len);
+NET_INTERNAL bool websocket_reader_feed(websocket_reader *r, const void *data,
+                                        size_t len);
 // The next event. Its data stays valid until the next call to next or feed.
 // After WEBSOCKET_EV_ERROR the reader must not be used again.
-websocket_event websocket_reader_next(websocket_reader *r);
+NET_INTERNAL websocket_event websocket_reader_next(websocket_reader *r);
 
 #endif
