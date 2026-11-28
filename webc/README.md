@@ -170,6 +170,9 @@ static void on_data(http *h, const char *data, size_t len, void *ud) {
 ```
 
 - `method` defaults to GET, or POST when `body` is set.
+- `net_url_encode(s, len, out, cap)` percent-encodes a query value
+  (snprintf-style: returns the full length). URLs with `user:pass@` are
+  refused; send an `Authorization` header.
 - Redirects are followed like `fetch` (up to `max_redirects`, default 5;
   `-1` turns it off): 303, and 301/302 after a POST, become a GET without the
   body; `Authorization` / `Cookie` are not sent to another origin; https to

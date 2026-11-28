@@ -258,8 +258,9 @@ webc should too, without a blocking call.
       so the connect deadline, `timeout_ms` and `http_free` all apply. IP
       literals skip the thread. Tested on Unix with a `NET_TEST_HOOKS` hang;
       Windows compile-checked.
-- [ ] URL helper: percent-encoding for building query strings. Keep
-      rejecting userinfo (`user:pass@`) and document it.
+- [x] URL helper: percent-encoding for building query strings. Keep
+      rejecting userinfo (`user:pass@`) and document it. (`net_url_encode`,
+      snprintf-style; userinfo documented in `net.h`.)
 - [ ] Later, if an app needs it: streaming request body (`on_send` pull
       callback) for uploads that don't fit in memory.
 

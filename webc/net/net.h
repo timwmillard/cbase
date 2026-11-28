@@ -49,6 +49,22 @@ typedef struct {
    char message[256]; // the detail, e.g. "connect to example.com:443: ..."
 } net_error;
 
+/* URLs ------------------------------------------------------------------ */
+
+// URLs are http://, https://, ws:// or wss://, with a host and optional
+// port, path and query. user:pass@ is refused (send an Authorization
+// header instead) and the #fragment is dropped.
+
+// Percent-encodes in[0..len) for a query value or path segment: letters,
+// digits and - . _ ~ stay, every other byte becomes %XX (space is %20).
+// Writes at most cap bytes, NUL-terminated when cap > 0, and returns the
+// full length, like snprintf: encode into a buffer of the result + 1.
+//
+//    char q[256];
+//    net_url_encode(term, strlen(term), q, sizeof(q));
+//    snprintf(url, sizeof(url), "https://api.example.com/search?q=%s", q);
+size_t net_url_encode(const char *in, size_t len, char *out, size_t cap);
+
 /* TLS ------------------------------------------------------------------- */
 
 // For https:// and wss://, in http_desc.tls and websocket_desc.tls. Zero

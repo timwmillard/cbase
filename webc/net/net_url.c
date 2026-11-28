@@ -278,3 +278,28 @@ bool net_url_same_origin(const net_url *a, const net_url *b) {
          return true;
    }
 }
+
+size_t net_url_encode(const char *in, size_t len, char *out, size_t cap) {
+   static const char hex[] = "0123456789ABCDEF";
+   size_t n = 0;
+   for (size_t i = 0; i < len; i++) {
+      unsigned char ch = (unsigned char)in[i];
+      char enc[3] = {(char)ch, 0, 0};
+      size_t k = 1;
+      if (!isalnum(ch) || ch >= 0x80) {
+         if (ch != '-' && ch != '.' && ch != '_' && ch != '~') {
+            enc[0] = '%';
+            enc[1] = hex[ch >> 4];
+            enc[2] = hex[ch & 15];
+            k = 3;
+         }
+      }
+      for (size_t j = 0; j < k; j++, n++) {
+         if (n + 1 < cap)
+            out[n] = enc[j];
+      }
+   }
+   if (cap)
+      out[n < cap ? n : cap - 1] = '\0';
+   return n;
+}

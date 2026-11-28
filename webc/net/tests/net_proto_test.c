@@ -63,6 +63,18 @@ static void test_long_url(void) {
    free(url);
 }
 
+static void test_url_encode(void) {
+   char out[64];
+   CHECK(net_url_encode("a b&c=d/é~-._", 14, out, sizeof(out)) == 26);
+   CHECK(strcmp(out, "a%20b%26c%3Dd%2F%C3%A9~-._") == 0);
+   CHECK(net_url_encode("", 0, out, sizeof(out)) == 0 && out[0] == '\0');
+   // Too small: truncated and terminated, the full length returned.
+   CHECK(net_url_encode("a b", 3, out, 4) == 5 && strcmp(out, "a%2") == 0);
+   CHECK(net_url_encode("a b", 3, NULL, 0) == 5);
+   CHECK(net_url_encode("\0\xff", 2, out, sizeof(out)) == 6);
+   CHECK(strcmp(out, "%00%FF") == 0);
+}
+
 static void test_url_resolve(void) {
    const char *b = "http://a.com/b/c/d;p?q";
    // RFC 3986 5.4.1, the ones that apply to http
@@ -606,6 +618,7 @@ int main(void) {
    test_fragments_and_control();
    test_http_request();
    test_url_resolve();
+   test_url_encode();
    test_long_url();
    test_http_head();
    test_http_body();
