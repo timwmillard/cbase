@@ -248,11 +248,16 @@ webc should too, without a blocking call.
       and are checked before reuse; idempotent requests retry once on a
       reused connection that fails before any answer. The limit is a
       compile-time `NET_MAX_PER_HOST`, not a desc field, since it is global.
-- [ ] **Cancellable DNS** on Unix and Windows. `getaddrinfo` ignores the
+- [x] **Cancellable DNS** on Unix and Windows. `getaddrinfo` ignores the
       deadline and `net_conn_cancel`. `*_free` already doesn't block on it,
       so this is about timeouts being honoured and threads not lingering:
       resolve on a helper thread and abandon it, or `getaddrinfo_a` (glibc)
       / `GetAddrInfoExW` with cancel. Network.framework already handles it.
+      Done: a helper thread with a shared, refcounted job; the network thread
+      polls its pipe (Unix) or loopback socket (Windows) with the wake-up,
+      so the connect deadline, `timeout_ms` and `http_free` all apply. IP
+      literals skip the thread. Tested on Unix with a `NET_TEST_HOOKS` hang;
+      Windows compile-checked.
 - [ ] URL helper: percent-encoding for building query strings. Keep
       rejecting userinfo (`user:pass@`) and document it.
 - [ ] Later, if an app needs it: streaming request body (`on_send` pull

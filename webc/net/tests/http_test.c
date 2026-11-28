@@ -447,6 +447,15 @@ static http *send_req(const char *path, result *r, const http_desc *o,
    return h;
 }
 
+#ifdef NET_TEST_HOOKS
+static http *get_url(const char *url, result *r, const http_desc *o) {
+   http_desc d = desc_for(r, o);
+   http *h = http_start(&d, &(http_request){.url = url});
+   CHECK(h != NULL);
+   return h;
+}
+#endif
+
 static http *get(const char *path, result *r, const http_desc *o) {
    return send_req(path, r, o, NULL);
 }
@@ -769,6 +778,37 @@ static void test_host_limit(void) {
    }
 }
 
+// A DNS lookup that hangs no longer holds up timeouts or http_free (the
+// POSIX backend resolves on a helper thread; NET_TEST_HOOKS makes
+// *.hang.test hang for 2 s).
+static void test_dns_hang(void) {
+#ifdef NET_TEST_HOOKS
+   struct timespec t0, t1;
+   result r;
+   result_init(&r);
+   r.buffered = true;
+   clock_gettime(CLOCK_MONOTONIC, &t0);
+   http *h = get_url("http://x.hang.test/", &r,
+                     &(http_desc){.connect_timeout_ms = 200});
+   CHECK(wait_for(&r, false));
+   clock_gettime(CLOCK_MONOTONIC, &t1);
+   long ms = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
+   CHECK(r.error_code == NET_ERR_TIMEOUT && ms < 1000);
+   http_free(h);
+   result_free(&r);
+
+   result_init(&r);
+   h = get_url("http://y.hang.test/", &r, NULL);
+   sleep_ms(50);
+   clock_gettime(CLOCK_MONOTONIC, &t0);
+   http_free(h); // while it resolves
+   clock_gettime(CLOCK_MONOTONIC, &t1);
+   ms = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
+   CHECK(ms < 100 && r.dones == 0);
+   result_free(&r);
+#endif
+}
+
 static void test_sse_stream(void) {
    result r;
    result_init(&r);
@@ -885,6 +925,7 @@ int main(void) {
    test_redirects();
    test_keep_alive();
    test_host_limit();
+   test_dns_hang();
    test_sse_stream();
    test_errors();
    test_free_mid_stream();

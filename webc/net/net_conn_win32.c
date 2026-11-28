@@ -688,18 +688,155 @@ long net_conn_write(net_conn *c, const void *buf, size_t n) {
 
 /* Connecting */
 
-static bool dial_tcp(net_conn *c, const char *host, int port,
-                     int64_t deadline) {
-   char port_str[8];
-   snprintf(port_str, sizeof(port_str), "%d", port);
+/* Resolving: getaddrinfo can't be cancelled and ignores deadlines, so it
+ * runs on a helper thread, which sends a datagram to the job's loopback
+ * socket when done; the network thread selects on it and the wake-up. The
+ * last of the two to let go frees the job (with its own WSAStartup, so
+ * Winsock outlives an abandoned lookup). */
+
+typedef struct {
+   net_mutex lock;
+   int refs;
+   SOCKET done; // UDP, bound to 127.0.0.1
+   struct sockaddr_in done_addr;
+   char host[256], port[8];
+   struct addrinfo *list;
+   int gai;
+} dns_job;
+
+static void dns_release(dns_job *j) {
+   net_mutex_lock(&j->lock);
+   bool last = --j->refs == 0;
+   net_mutex_unlock(&j->lock);
+   if (!last)
+      return;
+   if (j->list)
+      freeaddrinfo(j->list);
+   closesocket(j->done);
+   net_mutex_destroy(&j->lock);
+   free(j);
+   WSACleanup();
+}
+
+static void dns_run(void *arg) {
+   dns_job *j = arg;
    struct addrinfo hints = {0}, *list = NULL;
    hints.ai_family = AF_UNSPEC;
    hints.ai_socktype = SOCK_STREAM;
-   int gai = getaddrinfo(host, port_str, &hints, &list);
+   int gai = getaddrinfo(j->host, j->port, &hints, &list);
+   net_mutex_lock(&j->lock);
+   j->list = list;
+   j->gai = gai;
+   net_mutex_unlock(&j->lock);
+   sendto(j->done, "x", 1, 0, (struct sockaddr *)&j->done_addr,
+          sizeof(j->done_addr));
+   dns_release(j);
+}
+
+static bool is_ip_literal(const char *host) {
+   unsigned char buf[16];
+   return inet_pton(AF_INET, host, buf) == 1 ||
+          inet_pton(AF_INET6, host, buf) == 1;
+}
+
+static dns_job *dns_start(const char *host, const char *port) {
+   WSADATA wsa;
+   if (is_ip_literal(host) || WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
+      return NULL;
+   dns_job *j = calloc(1, sizeof(*j));
+   if (!j) {
+      WSACleanup();
+      return NULL;
+   }
+   net_mutex_init(&j->lock);
+   j->refs = 2;
+   snprintf(j->host, sizeof(j->host), "%s", host);
+   snprintf(j->port, sizeof(j->port), "%s", port);
+   j->done = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+   j->done_addr.sin_family = AF_INET;
+   j->done_addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+   int len = sizeof(j->done_addr);
+   if (j->done == INVALID_SOCKET ||
+       bind(j->done, (struct sockaddr *)&j->done_addr, len) != 0 ||
+       getsockname(j->done, (struct sockaddr *)&j->done_addr, &len) != 0 ||
+       !net_thread_start(dns_run, j)) {
+      j->refs = 1;
+      dns_release(j);
+      return NULL;
+   }
+   return j;
+}
+
+// getaddrinfo with the connection's deadline and cancellation. False with
+// the error set.
+static bool resolve(net_conn *c, const char *host, const char *port,
+                    int64_t deadline, struct addrinfo **out) {
+   int gai;
+   dns_job *j = dns_start(host, port);
+   if (!j) {
+      // An address (nothing to look up), or no thread: resolve here.
+      struct addrinfo hints = {0};
+      hints.ai_family = AF_UNSPEC;
+      hints.ai_socktype = SOCK_STREAM;
+      gai = getaddrinfo(host, port, &hints, out);
+   } else {
+      for (;;) {
+         if (InterlockedCompareExchange(&c->cancelled, 0, 0)) {
+            NET_CONN_FAIL(c, NET_ERR_CANCELLED, "cancelled");
+            dns_release(j);
+            return false;
+         }
+         struct timeval tv, *ptv = NULL;
+         if (deadline >= 0) {
+            int64_t left = deadline - net_now_ms();
+            if (left <= 0) {
+               NET_CONN_FAIL(c, NET_ERR_TIMEOUT, "%s: DNS lookup timed out",
+                             host);
+               dns_release(j);
+               return false;
+            }
+            if (left > 86400000)
+               left = 86400000;
+            tv.tv_sec = (long)(left / 1000);
+            tv.tv_usec = (long)(left % 1000) * 1000;
+            ptv = &tv;
+         }
+         fd_set rs;
+         FD_ZERO(&rs);
+         FD_SET(j->done, &rs);
+         FD_SET(c->wake, &rs);
+         int r = select(0, &rs, NULL, NULL, ptv);
+         if (r == SOCKET_ERROR) {
+            win_error(c, NET_ERR_DNS, "select", (DWORD)WSAGetLastError());
+            dns_release(j);
+            return false;
+         }
+         if (r > 0 && FD_ISSET(c->wake, &rs))
+            drain_wake(c); // a wake-up while dialing means nothing yet
+         if (r > 0 && FD_ISSET(j->done, &rs))
+            break;
+      }
+      net_mutex_lock(&j->lock);
+      gai = j->gai;
+      *out = j->list;
+      j->list = NULL;
+      net_mutex_unlock(&j->lock);
+      dns_release(j);
+   }
    if (gai != 0) {
       win_error(c, NET_ERR_DNS, host, (DWORD)gai);
       return false;
    }
+   return true;
+}
+
+static bool dial_tcp(net_conn *c, const char *host, int port,
+                     int64_t deadline) {
+   char port_str[8];
+   snprintf(port_str, sizeof(port_str), "%d", port);
+   struct addrinfo *list = NULL;
+   if (!resolve(c, host, port_str, deadline, &list))
+      return false;
 
    DWORD last = 0;
    bool timed_out = false;

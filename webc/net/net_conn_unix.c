@@ -386,20 +386,140 @@ long net_conn_write(net_conn *c, const void *buf, size_t n) {
    }
 }
 
+/* Resolving: getaddrinfo can't be cancelled and ignores deadlines, so it
+ * runs on a helper thread, and the network thread waits for its pipe or
+ * the wake-up. If the request gives up, the helper finishes on its own and
+ * the last of the two to let go frees the job. */
+
+typedef struct {
+   pthread_mutex_t lock;
+   int refs;
+   int done[2]; // the helper writes a byte when it has an answer
+   char host[256], port[8];
+   struct addrinfo *list;
+   int gai;
+} dns_job;
+
+static void dns_release(dns_job *j) {
+   pthread_mutex_lock(&j->lock);
+   bool last = --j->refs == 0;
+   pthread_mutex_unlock(&j->lock);
+   if (!last)
+      return;
+   if (j->list)
+      freeaddrinfo(j->list);
+   close(j->done[0]);
+   close(j->done[1]);
+   pthread_mutex_destroy(&j->lock);
+   free(j);
+}
+
+static const struct addrinfo dns_hints = {.ai_family = AF_UNSPEC,
+                                          .ai_socktype = SOCK_STREAM};
+
+static void dns_run(void *arg) {
+   dns_job *j = arg;
+#ifdef NET_TEST_HOOKS
+   // A lookup that hangs, for the tests: *.hang.test takes 2 s.
+   size_t n = strlen(j->host);
+   if (n > 10 && strcmp(j->host + n - 10, ".hang.test") == 0) {
+      struct timespec ts = {2, 0};
+      nanosleep(&ts, NULL);
+   }
+#endif
+   struct addrinfo *list = NULL;
+   int gai = getaddrinfo(j->host, j->port, &dns_hints, &list);
+   pthread_mutex_lock(&j->lock);
+   j->list = list;
+   j->gai = gai;
+   pthread_mutex_unlock(&j->lock);
+   ssize_t r = write(j->done[1], "x", 1);
+   (void)r;
+   dns_release(j);
+}
+
+static bool is_ip_literal(const char *host);
+
+// getaddrinfo with the connection's deadline and cancellation. False with
+// the error set.
+static bool resolve(net_conn *c, const char *host, const char *port,
+                    int64_t deadline, struct addrinfo **out) {
+   int gai;
+   dns_job *j = is_ip_literal(host) ? NULL : calloc(1, sizeof(*j));
+   if (j && pipe(j->done) != 0) {
+      free(j);
+      j = NULL;
+   }
+   if (j) {
+      pthread_mutex_init(&j->lock, NULL);
+      j->refs = 2;
+      snprintf(j->host, sizeof(j->host), "%s", host);
+      snprintf(j->port, sizeof(j->port), "%s", port);
+      fcntl(j->done[0], F_SETFD, FD_CLOEXEC);
+      fcntl(j->done[1], F_SETFD, FD_CLOEXEC);
+      if (!net_thread_start(dns_run, j)) {
+         j->refs = 1;
+         dns_release(j);
+         j = NULL;
+      }
+   }
+   if (!j) {
+      // An address (nothing to look up), or no thread: resolve here.
+      gai = getaddrinfo(host, port, &dns_hints, out);
+   } else {
+      for (;;) {
+         if (atomic_load(&c->cancelled)) {
+            NET_CONN_FAIL(c, NET_ERR_CANCELLED, "cancelled");
+            dns_release(j);
+            return false;
+         }
+         int timeout = -1;
+         if (deadline >= 0) {
+            int64_t left = deadline - net_now_ms();
+            if (left <= 0) {
+               NET_CONN_FAIL(c, NET_ERR_TIMEOUT, "%s: DNS lookup timed out",
+                             host);
+               dns_release(j);
+               return false;
+            }
+            timeout = left > INT_MAX ? INT_MAX : (int)left;
+         }
+         struct pollfd p[2] = {{j->done[0], POLLIN, 0},
+                               {c->wake[0], POLLIN, 0}};
+         int r = poll(p, 2, timeout);
+         if (r < 0 && errno != EINTR) {
+            NET_CONN_FAIL(c, NET_ERR_DNS, "poll: %s", strerror(errno));
+            dns_release(j);
+            return false;
+         }
+         if (r > 0 && p[1].revents)
+            drain_wake(c); // a wake-up while dialing means nothing yet
+         if (r > 0 && p[0].revents)
+            break;
+      }
+      pthread_mutex_lock(&j->lock);
+      gai = j->gai;
+      *out = j->list;
+      j->list = NULL;
+      pthread_mutex_unlock(&j->lock);
+      dns_release(j);
+   }
+   if (gai != 0) {
+      NET_CONN_FAIL(c, NET_ERR_DNS, "%s: %s", host, gai_strerror(gai));
+      return false;
+   }
+   return true;
+}
+
 /* Connecting */
 
 static bool dial_tcp(net_conn *c, const char *host, int port,
                      int64_t deadline) {
    char port_str[8];
    snprintf(port_str, sizeof(port_str), "%d", port);
-   struct addrinfo hints = {0}, *list = NULL;
-   hints.ai_family = AF_UNSPEC;
-   hints.ai_socktype = SOCK_STREAM;
-   int gai = getaddrinfo(host, port_str, &hints, &list);
-   if (gai != 0) {
-      NET_CONN_FAIL(c, NET_ERR_DNS, "%s: %s", host, gai_strerror(gai));
+   struct addrinfo *list = NULL;
+   if (!resolve(c, host, port_str, deadline, &list))
       return false;
-   }
 
    int last_errno = 0;
    bool timed_out = false;

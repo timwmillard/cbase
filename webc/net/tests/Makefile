@@ -47,9 +47,10 @@ $(BUILD)/%_test: %_test.c $(NET_DEP)
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(SAN) $< $(NET_SRC) -o $@ $(NATIVE_LIBS)
 
+# NET_TEST_HOOKS: *.hang.test names take 2 s to resolve (net_conn_unix.c).
 $(BUILD)/%_test_unix: %_test.c $(NET_DEP)
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(SAN) -DNET_BACKEND_UNIX $< $(NET_SRC) -o $@ $(UNIX_LIBS)
+	$(CC) $(CFLAGS) $(SAN) -DNET_BACKEND_UNIX -DNET_TEST_HOOKS $< $(NET_SRC) -o $@ $(UNIX_LIBS)
 
 TLS_PROGS = $(BUILD)/tls_test $(if $(UNIX_PROGS),$(BUILD)/tls_test_unix)
 
