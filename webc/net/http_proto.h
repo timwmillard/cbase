@@ -16,10 +16,15 @@
 
 #define HTTP_HEAD_MAX 65536
 
+// Whether a "Name: value" line is called name (case-insensitive).
+NET_INTERNAL bool http_header_is(const char *line, const char *name);
+
 // The request head: request line, Host, the caller's headers ("Name: value",
 // NULL-terminated, may be NULL), a User-Agent unless one was given,
-// Content-Length when has_body, and Connection: close. Returns the length, or
-// -1 if it doesn't fit or a header contains a line break.
+// Content-Length when has_body, and Connection: close. The caller's Host and
+// User-Agent replace the library's; its Content-Length, Transfer-Encoding
+// and Connection are dropped, since the library frames the body. Returns the
+// length, or -1 if it doesn't fit or a header contains a line break.
 NET_INTERNAL int http_build_request(char *out, size_t cap, const char *method,
                        const net_url *u, const char *const *headers,
                        bool has_body, size_t body_len);

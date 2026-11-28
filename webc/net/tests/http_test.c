@@ -668,6 +668,20 @@ static void test_errors(void) {
    http_free(h);
    result_free(&r);
 
+   // The total timeout stops a body that never stalls long enough for the
+   // idle timeout.
+   result_init(&r);
+   struct timespec t0, t1;
+   clock_gettime(CLOCK_MONOTONIC, &t0);
+   h = get("/forever", &r, &(http_desc){.timeout_ms = 300});
+   CHECK(wait_for(&r, false));
+   clock_gettime(CLOCK_MONOTONIC, &t1);
+   long ms = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
+   CHECK(r.error_code == NET_ERR_TIMEOUT && strstr(r.error, "after 300 ms"));
+   CHECK(r.body_len > 0 && ms >= 250 && ms < 1500);
+   http_free(h);
+   result_free(&r);
+
    // A port nothing listens on.
    int fd = socket(AF_INET, SOCK_STREAM, 0);
    struct sockaddr_in a = {0};

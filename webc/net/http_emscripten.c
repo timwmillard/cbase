@@ -5,7 +5,8 @@
  * fetch with an AbortController. Replaces http.c under __EMSCRIPTEN__.
  *
  * Callbacks run on the browser's main thread. The browser owns the
- * connection: connect_timeout_ms and idle_timeout_ms are ignored, redirects
+ * connection: timeout_ms is honoured (setTimeout, then abort), but
+ * connect_timeout_ms and idle_timeout_ms are ignored; redirects
  * are followed by the browser (max_redirects = -1 asks for
  * redirect: "manual", which reports an opaque status 0), forbidden headers
  * (Host, Cookie, User-Agent, ...) are dropped, CORS decides which response
@@ -142,7 +143,7 @@ EM_JS_DEPS(webc_fetch, "$UTF8ToString,$stringToNewUTF8,malloc,free")
 
 EM_JS(int, webc_fetch_start,
       (void *h, const char *url, const char *method, const char *headers,
-       const void *body, size_t body_len, int manual),
+       const void *body, size_t body_len, int manual, int timeout_ms),
       {
          const F = globalThis.webcFetch ||
                    (globalThis.webcFetch = {next : 1, live : new Map()});
@@ -150,10 +151,12 @@ EM_JS(int, webc_fetch_start,
          const ctl = new AbortController();
          F.live.set(id, ctl);
          const alive = () => F.live.has(id);
+         let timer = 0;
          const finish = (code, msg) => {
             if (!alive())
                return;
             F.live.delete(id);
+            clearTimeout(timer);
             const m = stringToNewUTF8(msg);
             _http_emscripten_done(h, code, m);
             _free(m);
@@ -177,6 +180,11 @@ EM_JS(int, webc_fetch_start,
          };
          if (body)
             init.body = HEAPU8.slice(body, body + body_len);
+         if (timeout_ms > 0)
+            timer = setTimeout(() => {
+               finish(5, "request timed out after " + timeout_ms + " ms");
+               ctl.abort();
+            }, timeout_ms);
          fetch(UTF8ToString(url), init)
              .then(async (res) => {
                 if (!alive())
@@ -237,7 +245,8 @@ EM_JS(void, webc_fetch_abort, (int id), {
 })
 
 // The shim passes the error codes as numbers.
-_Static_assert(NET_ERR_CONNECT == 2 && NET_ERR_CLOSED == 6,
+_Static_assert(NET_ERR_CONNECT == 2 && NET_ERR_TIMEOUT == 5 &&
+                   NET_ERR_CLOSED == 6,
                "update the codes in webc_fetch_start");
 
 /* The public API */
@@ -246,7 +255,11 @@ http *http_start(const http_desc *desc, const http_request *req) {
    if (!req || !req->url)
       return NULL;
    net_url u;
-   if (net_url_parse(req->url, &u) != 0 || u.scheme != NET_HTTP)
+   if (net_url_parse(req->url, &u) != 0)
+      return NULL;
+   bool is_http = u.scheme == NET_HTTP;
+   net_url_free(&u);
+   if (!is_http)
       return NULL;
    http_desc o = desc ? *desc : (http_desc){0};
    const char *method = req->method ? req->method : req->body ? "POST" : "GET";
@@ -284,7 +297,8 @@ http *http_start(const http_desc *desc, const http_request *req) {
    // fetch copies the body before returning.
    h->id = webc_fetch_start(h, req->url, m, headers, req->body,
                             req->body ? req->body_len : 0,
-                            o.max_redirects < 0);
+                            o.max_redirects < 0,
+                            o.timeout_ms > 0 ? o.timeout_ms : 0);
    free(headers);
    return h;
 }

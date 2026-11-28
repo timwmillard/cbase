@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "http_proto.h"
+
 /* SHA-1 and base64, for the handshake keys */
 
 static uint32_t rol32(uint32_t x, int n) {
@@ -130,13 +132,17 @@ int websocket_build_request(char *out, size_t cap, const net_url *u,
       n += (size_t)m_;                                                         \
    } while (0)
 
-   APPEND("GET %s HTTP/1.1\r\n"
-          "Host: %s\r\n"
-          "Upgrade: websocket\r\n"
+   bool own_host = false;
+   for (int i = 0; headers && headers[i]; i++)
+      own_host = own_host || http_header_is(headers[i], "host");
+   APPEND("GET %s HTTP/1.1\r\n", u->path);
+   if (!own_host)
+      APPEND("Host: %s\r\n", host);
+   APPEND("Upgrade: websocket\r\n"
           "Connection: Upgrade\r\n"
           "Sec-WebSocket-Key: %s\r\n"
           "Sec-WebSocket-Version: 13\r\n",
-          u->path, host, key);
+          key);
    if (protocols && protocols[0]) {
       APPEND("Sec-WebSocket-Protocol: ");
       for (int i = 0; protocols[i]; i++) {
@@ -149,6 +155,13 @@ int websocket_build_request(char *out, size_t cap, const net_url *u,
    for (int i = 0; headers && headers[i]; i++) {
       if (has_line_break(headers[i]))
          return -1;
+      // The handshake's own headers can't be overridden.
+      if (http_header_is(headers[i], "upgrade") ||
+          http_header_is(headers[i], "connection") ||
+          http_header_is(headers[i], "sec-websocket-key") ||
+          http_header_is(headers[i], "sec-websocket-version") ||
+          http_header_is(headers[i], "sec-websocket-protocol"))
+         continue;
       APPEND("%s\r\n", headers[i]);
    }
    APPEND("\r\n");

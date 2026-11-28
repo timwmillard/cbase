@@ -181,7 +181,12 @@ static void on_data(http *h, const char *data, size_t len, void *ud) {
   if no head arrived; its status, reason, `version` and headers
   (`http_header()`) are valid during both callbacks, also after an error.
 - A non-2xx status is not an error; `on_done`'s `err` is NULL on success.
-- Defaults: 10 s connect timeout, 120 s idle timeout.
+- Defaults: 10 s connect timeout, 120 s idle timeout, no total timeout
+  (`timeout_ms` bounds the whole request, redirects included, like
+  `AbortSignal.timeout`).
+- Your `Host` and `User-Agent` replace the library's; `Content-Length`,
+  `Transfer-Encoding` and `Connection` are dropped, since the library frames
+  the body itself. In a WebSocket handshake only `Host` can be replaced.
 
 ## Errors
 

@@ -17,13 +17,27 @@ static bool name_is(const char *s, size_t len, const char *name) {
    return true;
 }
 
+bool http_header_is(const char *line, const char *name) {
+   const char *colon = strchr(line, ':');
+   size_t n = colon ? (size_t)(colon - line) : 0;
+   while (n && (line[n - 1] == ' ' || line[n - 1] == '\t'))
+      n--;
+   return colon && name_is(line, n, name);
+}
+
 static bool header_given(const char *const *headers, const char *name) {
    for (int i = 0; headers && headers[i]; i++) {
-      const char *colon = strchr(headers[i], ':');
-      if (colon && name_is(headers[i], (size_t)(colon - headers[i]), name))
+      if (http_header_is(headers[i], name))
          return true;
    }
    return false;
+}
+
+// Headers the library writes itself, from the body it sends.
+static bool framing_header(const char *line) {
+   return http_header_is(line, "content-length") ||
+          http_header_is(line, "transfer-encoding") ||
+          http_header_is(line, "connection");
 }
 
 int http_build_request(char *out, size_t cap, const char *method,
@@ -43,11 +57,14 @@ int http_build_request(char *out, size_t cap, const char *method,
       n += (size_t)m_;                                                         \
    } while (0)
 
-   APPEND("%s %s HTTP/1.1\r\nHost: %s\r\n", method, u->path, host);
+   APPEND("%s %s HTTP/1.1\r\n", method, u->path);
+   if (!header_given(headers, "host"))
+      APPEND("Host: %s\r\n", host);
    for (int i = 0; headers && headers[i]; i++) {
       if (strpbrk(headers[i], "\r\n"))
          return -1;
-      APPEND("%s\r\n", headers[i]);
+      if (!framing_header(headers[i]))
+         APPEND("%s\r\n", headers[i]);
    }
    if (!header_given(headers, "user-agent"))
       APPEND("User-Agent: net/1\r\n");

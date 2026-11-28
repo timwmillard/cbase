@@ -38,12 +38,13 @@ struct http {
    uint8_t *req_body;
    size_t req_body_len;
    bool has_body;
-   int connect_timeout_ms, idle_timeout_ms;
+   int connect_timeout_ms, idle_timeout_ms, timeout_ms;
+   int64_t end; // timeout_ms after http_start, -1 for none
    size_t max_body;   // buffered mode (no on_data)
    int max_redirects; // -1: don't follow
 
    // Network thread only.
-   char url_str[2400]; // h->url when the head arrived, for res.url
+   char *url_str;      // h->url when the head arrived, for res.url
    char *head;         // a copy of the response head, once it arrived
    http_response res;
    char *body; // buffered mode
@@ -131,8 +132,11 @@ static bool keep_head(http *h, const char *buf, size_t used,
    h->head[used] = '\0';
    size_t reason = (size_t)(hd->reason - buf);
    h->head[reason + hd->reason_len] = '\0'; // the CR ending the status line
-   if (net_url_format(&h->url, h->url_str, sizeof(h->url_str)) < 0)
-      h->url_str[0] = '\0';
+   h->url_str = net_url_string(&h->url);
+   if (!h->url_str) {
+      net_error_set(err, NET_ERR_NOMEM, "out of memory");
+      return false;
+   }
    h->res = (http_response){
        .url = h->url_str,
        .status = hd->status,
@@ -146,14 +150,33 @@ static bool keep_head(http *h, const char *buf, size_t used,
 
 /* The request */
 
+// The earlier of deadline and the total timeout (-1 is "none" for both).
+static int64_t capped(http *h, int64_t deadline) {
+   if (h->end < 0)
+      return deadline;
+   return deadline < 0 || h->end < deadline ? h->end : deadline;
+}
+
 static int64_t idle_deadline(http *h) {
-   return h->idle_timeout_ms > 0 ? net_now_ms() + h->idle_timeout_ms : -1;
+   return capped(h, h->idle_timeout_ms > 0 ? net_now_ms() + h->idle_timeout_ms
+                                           : -1);
+}
+
+static bool past_end(http *h) {
+   return h->end >= 0 && net_now_ms() >= h->end;
+}
+
+static void total_timeout(http *h, net_error *err) {
+   net_error_set(err, NET_ERR_TIMEOUT, "request timed out after %d ms",
+                 h->timeout_ms);
 }
 
 static void conn_error(http *h, const char *doing, net_error *err) {
    const char *e = net_conn_error(h->conn);
    int code = net_conn_code(h->conn);
-   if (strcmp(e, "timed out") == 0)
+   if (code == NET_ERR_TIMEOUT && past_end(h))
+      total_timeout(h, err);
+   else if (strcmp(e, "timed out") == 0)
       net_error_set(err, code, "%s: no answer from the server for %d s", doing,
                     h->idle_timeout_ms / 1000);
    else
@@ -185,25 +208,38 @@ static bool decode(http *h, http_body *b, const char *buf, size_t len,
 static bool exchange(http *h, char *buf, size_t *len, size_t *used,
                      http_head *hd, net_error *err) {
    net_conn *c = h->conn;
-   int64_t deadline = net_now_ms() + h->connect_timeout_ms;
+   int64_t deadline = capped(h, net_now_ms() + h->connect_timeout_ms);
    if (!net_conn_dial(c, h->url.host, h->url.port, h->url.secure, deadline)) {
-      net_error_set(err, net_conn_code(c), "%s", net_conn_error(c));
+      if (net_conn_code(c) == NET_ERR_TIMEOUT && past_end(h))
+         total_timeout(h, err);
+      else
+         net_error_set(err, net_conn_code(c), "%s", net_conn_error(c));
       return false;
    }
 
-   char head[8192];
-   int n = http_build_request(head, sizeof(head), h->method, &h->url,
+   // Room for everything http_build_request writes.
+   size_t cap = strlen(h->url.path) + 1024;
+   for (size_t i = 0; h->headers && h->headers[i]; i++)
+      cap += strlen(h->headers[i]) + 2;
+   char *head = malloc(cap);
+   if (!head) {
+      net_error_set(err, NET_ERR_NOMEM, "out of memory");
+      return false;
+   }
+   int n = http_build_request(head, cap, h->method, &h->url,
                               (const char *const *)h->headers, h->has_body,
                               h->req_body_len);
    if (n < 0) {
-      net_error_set(err, NET_ERR_PROTOCOL,
-                    "request headers too large or invalid");
+      free(head);
+      net_error_set(err, NET_ERR_PROTOCOL, "invalid request header");
       return false;
    }
-   if (!net_conn_write_all(c, head, (size_t)n, idle_deadline(h)) ||
-       (h->req_body_len &&
-        !net_conn_write_all(c, h->req_body, h->req_body_len,
-                            idle_deadline(h)))) {
+   bool sent = net_conn_write_all(c, head, (size_t)n, idle_deadline(h)) &&
+               (!h->req_body_len ||
+                net_conn_write_all(c, h->req_body, h->req_body_len,
+                                   idle_deadline(h)));
+   free(head);
+   if (!sent) {
       conn_error(h, "sending the request", err);
       return false;
    }
@@ -316,6 +352,7 @@ static bool follow(http *h, const http_head *hd, const char *loc,
       return false;
    }
    if (h->url.secure && !next.secure) {
+      net_url_free(&next);
       net_error_set(err, NET_ERR_PROTOCOL,
                     "redirect from https to http refused");
       return false;
@@ -336,10 +373,12 @@ static bool follow(http *h, const http_head *hd, const char *loc,
       drop_headers(h, body_headers);
    }
    if (!net_url_same_origin(&h->url, &next)) {
-      static const char *const credentials[] = {
-          "authorization", "cookie", "proxy-authorization", NULL};
-      drop_headers(h, credentials);
+      // Credentials, and a Host the caller set for the old origin.
+      static const char *const origin_bound[] = {
+          "authorization", "cookie", "proxy-authorization", "host", NULL};
+      drop_headers(h, origin_bound);
    }
+   net_url_free(&h->url);
    h->url = next;
    return reconnect(h, err);
 }
@@ -408,6 +447,8 @@ out:
 /* Lifetime */
 
 static void http_destroy(http *h) {
+   net_url_free(&h->url);
+   free(h->url_str);
    net_strv_free(h->headers);
    free(h->req_body);
    free(h->head);
@@ -456,9 +497,13 @@ http *http_start(const http_desc *desc, const http_request *req) {
       return NULL;
    const char *method = r.method ? r.method : r.body ? "POST" : "GET";
    size_t method_len = strlen(method);
-   if (!r.url || net_url_parse(r.url, &h->url) != 0 ||
-       h->url.scheme != NET_HTTP || method_len == 0 ||
+   if (!r.url || net_url_parse(r.url, &h->url) != 0) {
+      free(h);
+      return NULL;
+   }
+   if (h->url.scheme != NET_HTTP || method_len == 0 ||
        method_len >= sizeof(h->method)) {
+      net_url_free(&h->url);
       free(h);
       return NULL;
    }
@@ -468,6 +513,8 @@ http *http_start(const http_desc *desc, const http_request *req) {
    h->on_data = o.on_data;
    h->on_done = o.on_done;
    h->user_data = o.user_data;
+   h->timeout_ms = o.timeout_ms > 0 ? o.timeout_ms : 0;
+   h->end = h->timeout_ms ? net_now_ms() + h->timeout_ms : -1;
    h->connect_timeout_ms = o.connect_timeout_ms > 0
                                ? o.connect_timeout_ms
                                : DEFAULT_CONNECT_TIMEOUT_MS;

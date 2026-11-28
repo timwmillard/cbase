@@ -28,13 +28,39 @@ static void check_resolve(const char *base, const char *ref, const char *want) {
    CHECK(net_url_parse(base, &b) == 0);
    int rc = net_url_resolve(&b, ref, strlen(ref), &u);
    char got[4096] = "";
-   if (rc == 0)
-      net_url_format(&u, got, sizeof(got));
+   if (rc == 0) {
+      char *str = net_url_string(&u);
+      snprintf(got, sizeof(got), "%s", str);
+      free(str);
+      net_url_free(&u);
+   }
    if (want ? rc != 0 || strcmp(got, want) != 0 : rc == 0) {
       fprintf(stderr, "resolve(%s, %s) = %s, want %s\n", base, ref,
               rc == 0 ? got : "(fail)", want ? want : "(fail)");
       failures++;
    }
+}
+
+// Paths have no fixed limit (long GET query strings).
+static void test_long_url(void) {
+   enum { N = 20000 };
+   char *url = malloc(N + 64);
+   int n = snprintf(url, 64, "https://example.com/search?q=");
+   memset(url + n, 'a', N);
+   url[n + N] = '\0';
+   net_url u;
+   CHECK(net_url_parse(url, &u) == 0);
+   CHECK(strlen(u.path) == N + 10);
+   size_t cap = N + 1024;
+   char *req = malloc(cap);
+   CHECK(http_build_request(req, cap, "GET", &u, NULL, false, 0) > N);
+   net_url r;
+   CHECK(net_url_resolve(&u, "?b=1", 4, &r) == 0);
+   CHECK(strcmp(r.path, "/search?b=1") == 0);
+   net_url_free(&r);
+   net_url_free(&u);
+   free(req);
+   free(url);
 }
 
 static void test_url_resolve(void) {
@@ -186,6 +212,14 @@ static void test_handshake(void) {
    CHECK(strstr(req, "Sec-WebSocket-Protocol: chat, superchat\r\n") != NULL);
    CHECK(strstr(req, "Authorization: Bearer x\r\n\r\n") != NULL);
    CHECK(websocket_build_request(req, 20, &u, key, NULL, NULL) == -1);
+   const char *own[] = {"Host: proxy.example", "Connection: keep-alive",
+                        "Sec-WebSocket-Key: x", "Origin: https://app", NULL};
+   n = websocket_build_request(req, sizeof(req), &u, key, own, NULL);
+   CHECK(n > 0 && strstr(req, "example.com:8080") == NULL);
+   CHECK(strstr(req, "\r\nHost: proxy.example\r\n") != NULL);
+   CHECK(strstr(req, "keep-alive") == NULL && strstr(req, "Key: x") == NULL);
+   CHECK(strstr(req, "\r\nConnection: Upgrade\r\n") != NULL);
+   CHECK(strstr(req, "\r\nOrigin: https://app\r\n") != NULL);
    const char *evil[] = {"X: a\r\nY: b", NULL};
    CHECK(websocket_build_request(req, sizeof(req), &u, key, evil, NULL) == -1);
 
@@ -366,6 +400,21 @@ static void test_http_request(void) {
    CHECK(n > 0 && strstr(req, "net/1") == NULL);
    CHECK(strstr(req, "Content-Length") == NULL);
 
+   // The caller's Host replaces ours; its framing headers are dropped.
+   const char *own[] = {"Host: other.example", "Content-Length: 999",
+                        "connection: keep-alive", "Transfer-Encoding: chunked",
+                        "X-Keep: 1", NULL};
+   n = http_build_request(req, sizeof(req), "POST", &u, own, true, 3);
+   CHECK(n > 0 && strstr(req, "api.example.com") == NULL);
+   CHECK(strstr(req, "\r\nHost: other.example\r\n") != NULL);
+   CHECK(strstr(req, "999") == NULL && strstr(req, "keep-alive") == NULL);
+   CHECK(strstr(req, "chunked") == NULL && strstr(req, "X-Keep: 1"));
+   CHECK(strstr(req, "\r\nContent-Length: 3\r\n") != NULL);
+   CHECK(strstr(req, "\r\nConnection: close\r\n") != NULL);
+   CHECK(http_header_is("Content-Length : 1", "content-length"));
+   CHECK(!http_header_is("Content-Lengthy: 1", "content-length"));
+   CHECK(!http_header_is("no colon", "no colon"));
+
    const char *bad[] = {"X: a\r\nY: b", NULL};
    CHECK(http_build_request(req, sizeof(req), "GET", &u, bad, false, 0) < 0);
    CHECK(http_build_request(req, 20, "GET", &u, NULL, false, 0) < 0);
@@ -543,6 +592,7 @@ int main(void) {
    test_fragments_and_control();
    test_http_request();
    test_url_resolve();
+   test_long_url();
    test_http_head();
    test_http_body();
    test_sse();

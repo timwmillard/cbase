@@ -32,7 +32,7 @@ struct websocket {
                     const net_error *err, void *user_data);
    void *user_data;
    size_t max_send;
-   char url[2400];
+   char *url;
    bool open, closing, closed, failed;
    int close_code; // what websocket_close asked for
    char close_reason[124];
@@ -142,18 +142,22 @@ websocket *websocket_start(const websocket_desc *desc,
    if (!req || !req->url || !emscripten_websocket_is_supported())
       return NULL;
    net_url u;
-   if (net_url_parse(req->url, &u) != 0 || u.scheme != NET_WS)
+   if (net_url_parse(req->url, &u) != 0)
       return NULL;
+   bool ws = u.scheme == NET_WS;
+   char *url = ws ? net_url_string(&u) : NULL;
+   net_url_free(&u);
    websocket_desc o = desc ? *desc : (websocket_desc){0};
    websocket *w = calloc(1, sizeof(*w));
    char *protocols = malloc(4096);
-   if (!w || !protocols ||
-       !join_protocols(req->protocols, protocols, 4096) ||
-       net_url_format(&u, w->url, sizeof(w->url)) < 0) {
+   if (!url || !w || !protocols ||
+       !join_protocols(req->protocols, protocols, 4096)) {
+      free(url);
       free(w);
       free(protocols);
       return NULL;
    }
+   w->url = url;
    w->on_open = o.on_open;
    w->on_message = o.on_message;
    w->on_close = o.on_close;
@@ -168,6 +172,7 @@ websocket *websocket_start(const websocket_desc *desc,
    w->ws = emscripten_websocket_new(&attrs);
    free(protocols);
    if (w->ws <= 0) {
+      free(w->url);
       free(w);
       return NULL;
    }
@@ -236,6 +241,7 @@ void websocket_free(websocket *w) {
    if (!w->closed)
       emscripten_websocket_close(w->ws, 1000, "");
    emscripten_websocket_delete(w->ws);
+   free(w->url);
    free(w);
 }
 

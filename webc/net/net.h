@@ -79,6 +79,7 @@ typedef struct {
 typedef struct {
    int connect_timeout_ms; // 0 = default (10 s)
    int idle_timeout_ms;    // 0 = default (120 s), -1 = none
+   int timeout_ms;         // the whole request, redirects included; 0 = none
    size_t max_body_size;   // buffered mode: 0 = default (64 MiB)
    // Redirects (301, 302, 303, 307, 308) are followed like fetch does: 303,
    // and 301 / 302 after a POST, become a GET without the body;

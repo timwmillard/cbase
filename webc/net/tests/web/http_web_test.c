@@ -116,6 +116,10 @@ static void check_done(http *h, const http_response *res, const net_error *err) 
    case 6: // nothing listening
       CHECK(err && err->code == NET_ERR_CONNECT && !res);
       break;
+   case 7: // the total timeout, mid-body
+      CHECK(err && err->code == NET_ERR_TIMEOUT && res && res->status == 200);
+      CHECK(r.body_len > 0 && strstr(err->message, "after 200 ms"));
+      break;
    default:
       CHECK(!"unexpected on_done");
    }
@@ -156,11 +160,15 @@ static void next(void) {
                        &(http_request){.url = url}) != NULL);
       break;
    }
-   case 7: // http_free from on_data: no more callbacks
+   case 7:
+      start("/forever", &(http_desc){.on_data = on_data, .timeout_ms = 200},
+            NULL);
+      break;
+   case 8: // http_free from on_data: no more callbacks
       start("/forever", &(http_desc){.on_data = on_data}, NULL);
       r.free_in_data = true;
       break;
-   case 8:
+   case 9:
       CHECK(r.pieces == 1); // nothing after http_free
       CHECK(http_start(NULL, &(http_request){.url = "ws://x/"}) == NULL);
       if (failures)

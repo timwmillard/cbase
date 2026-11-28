@@ -80,17 +80,29 @@ int net_url_parse(const char *url, net_url *u) {
    if (*p && *p != '/' && *p != '?' && *p != '#')
       return -1;
 
+   size_t len = strcspn(p, "#");
+   u->path = malloc(len + 2);
+   if (!u->path)
+      return -1;
    size_t n = 0;
    if (*p != '/')
       u->path[n++] = '/';
-   for (; *p && *p != '#'; p++) {
-      if (!url_char_ok(*p) || n + 1 >= sizeof(u->path))
+   for (size_t i = 0; i < len; i++) {
+      if (!url_char_ok(p[i])) {
+         net_url_free(u);
          return -1;
-      u->path[n++] = *p;
+      }
+      u->path[n++] = p[i];
    }
    u->path[n] = '\0';
    return 0;
 }
+
+void net_url_free(net_url *u) {
+   free(u->path);
+   u->path = NULL;
+}
+
 
 int net_url_host_header(const net_url *u, char *out, size_t cap) {
    int n;
@@ -102,14 +114,20 @@ int net_url_host_header(const net_url *u, char *out, size_t cap) {
    return n < 0 || (size_t)n >= cap ? -1 : n;
 }
 
-int net_url_format(const net_url *u, char *out, size_t cap) {
-   const char *scheme = u->scheme == NET_HTTP ? (u->secure ? "https" : "http")
-                                              : (u->secure ? "wss" : "ws");
+static const char *scheme_name(const net_url *u) {
+   return u->scheme == NET_HTTP ? (u->secure ? "https" : "http")
+                                : (u->secure ? "wss" : "ws");
+}
+
+char *net_url_string(const net_url *u) {
    char host[300];
    if (net_url_host_header(u, host, sizeof(host)) < 0)
-      return -1;
-   int n = snprintf(out, cap, "%s://%s%s", scheme, host, u->path);
-   return n < 0 || (size_t)n >= cap ? -1 : n;
+      return NULL;
+   size_t n = strlen(scheme_name(u)) + 3 + strlen(host) + strlen(u->path) + 1;
+   char *out = malloc(n);
+   if (out)
+      snprintf(out, n, "%s://%s%s", scheme_name(u), host, u->path);
+   return out;
 }
 
 // Removes . and .. segments from the path in p[0..len) (RFC 3986 5.2.4),
@@ -147,6 +165,29 @@ static size_t remove_dots(const char *p, size_t len, char *out) {
    return n;
 }
 
+static bool path_chars_ok(const char *p, size_t n) {
+   for (size_t i = 0; i < n; i++) {
+      if (!url_char_ok(p[i]))
+         return false;
+   }
+   return true;
+}
+
+// Replaces u->path ("path?query") with its dot segments removed.
+static int normalise(net_url *u) {
+   size_t len = strlen(u->path);
+   const char *q = strchr(u->path, '?');
+   size_t only = q ? (size_t)(q - u->path) : len;
+   char *out = malloc(len + 2);
+   if (!out)
+      return -1;
+   size_t m = remove_dots(u->path, only, out);
+   memcpy(out + m, u->path + only, len - only + 1);
+   free(u->path);
+   u->path = out;
+   return 0;
+}
+
 int net_url_resolve(const net_url *base, const char *ref, size_t ref_len,
                     net_url *out) {
    // Drop the fragment and surrounding whitespace.
@@ -160,98 +201,70 @@ int net_url_resolve(const net_url *base, const char *ref, size_t ref_len,
    while (ref_len && (ref[ref_len - 1] == ' ' || ref[ref_len - 1] == '\t'))
       ref_len--;
 
-   char origin[320];
-   if (net_url_format(base, origin, sizeof(origin)) < 0)
-      return -1;
-   size_t origin_len = strlen(origin) - strlen(base->path);
-
-   // scheme: or //, then the whole reference is (nearly) the URL.
+   // scheme: or //, then the reference is (nearly) the whole URL.
    size_t k = 0;
    while (k < ref_len && (isalnum((unsigned char)ref[k]) || ref[k] == '+' ||
                           ref[k] == '-' || ref[k] == '.'))
       k++;
    bool has_scheme = k > 0 && k < ref_len && ref[k] == ':' &&
                      isalpha((unsigned char)ref[0]);
-
-   size_t path_cap = sizeof(out->path);
-   size_t cap = origin_len + 2 * path_cap + ref_len + 16;
-   char *joined = malloc(cap), *path = malloc(cap);
-   if (!joined || !path) {
-      free(joined);
-      free(path);
-      return -1;
-   }
-   int rc = -1;
-   size_t n = 0;
    if (has_scheme || (ref_len >= 2 && ref[0] == '/' && ref[1] == '/')) {
-      if (!has_scheme) {
-         size_t s = (size_t)(strchr(origin, ':') - origin) + 1;
-         memcpy(joined, origin, s);
-         n = s;
-      }
+      const char *scheme = has_scheme ? "" : scheme_name(base);
+      size_t sl = strlen(scheme);
+      char *joined = malloc(sl + 1 + ref_len + 1);
+      if (!joined)
+         return -1;
+      snprintf(joined, sl + 2, "%s%s", scheme, has_scheme ? "" : ":");
+      size_t n = strlen(joined);
       memcpy(joined + n, ref, ref_len);
-      n += ref_len;
-      joined[n] = '\0';
-      net_url tmp;
-      if (net_url_parse(joined, &tmp) != 0 || tmp.scheme != base->scheme)
-         goto out;
-      // Normalise the path's dot segments too.
-      *out = tmp;
-      const char *q = strchr(tmp.path, '?');
-      size_t plen = q ? (size_t)(q - tmp.path) : strlen(tmp.path);
-      size_t m = remove_dots(tmp.path, plen, path);
-      int w = snprintf(out->path, path_cap, "%.*s%s", (int)m, path, q ? q : "");
-      rc = w < 0 || (size_t)w >= path_cap ? -1 : 0;
-      goto out;
+      joined[n + ref_len] = '\0';
+      int rc = net_url_parse(joined, out);
+      free(joined);
+      if (rc != 0)
+         return -1;
+      if (out->scheme != base->scheme || normalise(out) != 0) {
+         net_url_free(out);
+         return -1;
+      }
+      return 0;
    }
 
-   // Same origin: build the path (with query), then normalise.
+   // Same origin: build "path?query", then normalise it.
+   if (!path_chars_ok(ref, ref_len))
+      return -1;
    const char *bq = strchr(base->path, '?');
-   size_t base_plen = bq ? (size_t)(bq - base->path) : strlen(base->path);
-   size_t plen;
+   size_t base_len = strlen(base->path);
+   size_t base_plen = bq ? (size_t)(bq - base->path) : base_len;
+   char *path = malloc(base_len + ref_len + 2);
+   if (!path)
+      return -1;
+   size_t n;
    if (ref_len == 0) {
-      memcpy(joined, base->path, strlen(base->path) + 1);
-      plen = strlen(joined);
+      memcpy(path, base->path, base_len);
+      n = base_len;
    } else if (ref[0] == '?') {
-      memcpy(joined, base->path, base_plen);
-      memcpy(joined + base_plen, ref, ref_len);
-      plen = base_plen + ref_len;
+      memcpy(path, base->path, base_plen);
+      memcpy(path + base_plen, ref, ref_len);
+      n = base_plen + ref_len;
    } else if (ref[0] == '/') {
-      memcpy(joined, ref, ref_len);
-      plen = ref_len;
+      memcpy(path, ref, ref_len);
+      n = ref_len;
    } else {
       size_t dir = base_plen;
       while (dir > 0 && base->path[dir - 1] != '/')
          dir--;
-      memcpy(joined, base->path, dir);
-      memcpy(joined + dir, ref, ref_len);
-      plen = dir + ref_len;
+      memcpy(path, base->path, dir);
+      memcpy(path + dir, ref, ref_len);
+      n = dir + ref_len;
    }
-   joined[plen] = '\0';
-   const char *q = strchr(joined, '?');
-   size_t only = q ? (size_t)(q - joined) : plen;
-   size_t m = remove_dots(joined, only, path);
-   size_t qlen = plen - only;
-   if (m + qlen + 1 > path_cap)
-      goto out;
-   for (size_t i = 0; i < qlen; i++) {
-      if ((unsigned char)joined[only + i] <= 0x20 ||
-          (unsigned char)joined[only + i] == 0x7f)
-         goto out;
-   }
-   for (size_t i = 0; i < m; i++) {
-      if ((unsigned char)path[i] <= 0x20 || (unsigned char)path[i] == 0x7f)
-         goto out;
-   }
+   path[n] = '\0';
    *out = *base;
-   memcpy(out->path, path, m);
-   memcpy(out->path + m, joined + only, qlen);
-   out->path[m + qlen] = '\0';
-   rc = 0;
-out:
-   free(joined);
-   free(path);
-   return rc;
+   out->path = path;
+   if (normalise(out) != 0) {
+      net_url_free(out);
+      return -1;
+   }
+   return 0;
 }
 
 bool net_url_same_origin(const net_url *a, const net_url *b) {

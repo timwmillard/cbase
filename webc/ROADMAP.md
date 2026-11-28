@@ -209,10 +209,15 @@ webc should too, without a blocking call.
 
 ### Smaller fixes
 
-- [ ] `net_url` path is fixed at 2048 bytes (`net_url.h:17`); long GET query
-      strings fail as "bad URL". Allocate it.
-- [ ] Caller-supplied `Host`, `Content-Length` or `Connection` headers are
+- [x] `net_url` path is fixed at 2048 bytes (`net_url.h:17`); long GET query
+      strings fail as "bad URL". Allocate it. (`net_url_free`,
+      `net_url_string`; the request heads are sized to fit too.)
+- [x] Caller-supplied `Host`, `Content-Length` or `Connection` headers are
       sent twice. Let the caller's value replace the library's (or reject).
+      `Host` replaces ours (and is dropped on a cross-origin redirect);
+      `Content-Length`, `Transfer-Encoding` and `Connection` are dropped,
+      as a browser drops forbidden headers. The WebSocket handshake keeps
+      its own `Upgrade`, `Connection` and `Sec-WebSocket-*`.
 - [x] WS `on_open` reports the negotiated `Sec-WebSocket-Protocol` and the
       handshake response headers; a refused upgrade reports its HTTP status
       instead of burying it in the error string.
@@ -227,8 +232,8 @@ webc should too, without a blocking call.
       desc); 303 (and 301/302 from POST) become GET; drop `Authorization` /
       `Cookie` cross-origin; https → http refused. `res->url` is the final
       URL; Location is resolved by `net_url_resolve` (RFC 3986).
-- [ ] **Total request timeout** (`timeout_ms`, 0 = none) alongside connect
-      and idle.
+- [x] **Total request timeout** (`timeout_ms`, 0 = none) alongside connect
+      and idle. (Also in the browser backend: `setTimeout` + abort.)
 - [ ] **Per-host concurrency limit** (default 6, like browsers): further
       requests to the same host wait for a slot. Without it, a screen that
       loads 40 avatars starts 40 threads and 40 TLS handshakes.
@@ -443,7 +448,7 @@ Browser parity first: the items that make native behave like `fetch` /
    `websocket_*` (wobble's repo, not done here)
 7. ~~Prototype browser HTTP streaming (`EM_JS` fetch shim), then the browser
    HTTP backend~~ done
-8. Total timeout, smaller fixes
+8. ~~Total timeout, smaller fixes~~ done
 9. Per-host limit, then keep-alive
 10. SSE id/retry, TLS options
 11. The rest as needed

@@ -56,7 +56,7 @@ struct websocket {
    char protocol[128];  // negotiated
    char *answer;        // the handshake response, until on_open
    http_response res;
-   char url_str[2400];
+   char *url_str;
 };
 
 static NET_THREAD_LOCAL websocket *websocket_current;
@@ -157,8 +157,9 @@ static bool keep_answer(websocket *w, const char *resp,
    w->answer[reason + an->reason_len] = '\0';
    snprintf(w->protocol, sizeof(w->protocol), "%.*s", (int)an->protocol_len,
             an->protocol ? an->protocol : "");
-   if (net_url_format(&w->url, w->url_str, sizeof(w->url_str)) < 0)
-      w->url_str[0] = '\0';
+   w->url_str = net_url_string(&w->url);
+   if (!w->url_str)
+      return false;
    w->res = (http_response){
        .url = w->url_str,
        .status = an->status,
@@ -176,15 +177,28 @@ static bool handshake(websocket *w, int64_t deadline, net_error *err) {
    net_random(nonce, sizeof(nonce));
    websocket_make_key(nonce, key);
 
-   char req[8192];
-   int n = websocket_build_request(req, sizeof(req), &w->url, key,
+   // Room for everything websocket_build_request writes.
+   size_t cap = strlen(w->url.path) + 1024;
+   for (size_t i = 0; w->headers && w->headers[i]; i++)
+      cap += strlen(w->headers[i]) + 2;
+   for (size_t i = 0; w->protocols && w->protocols[i]; i++)
+      cap += strlen(w->protocols[i]) + 2;
+   char *req = malloc(cap);
+   if (!req) {
+      net_error_set(err, NET_ERR_NOMEM, "out of memory");
+      return false;
+   }
+   int n = websocket_build_request(req, cap, &w->url, key,
                                    (const char *const *)w->headers,
                                    (const char *const *)w->protocols);
    if (n < 0) {
-      net_error_set(err, NET_ERR_PROTOCOL, "request headers too large");
+      free(req);
+      net_error_set(err, NET_ERR_PROTOCOL, "invalid request header");
       return false;
    }
-   if (!net_conn_write_all(w->conn, req, (size_t)n, deadline)) {
+   bool sent = net_conn_write_all(w->conn, req, (size_t)n, deadline);
+   free(req);
+   if (!sent) {
       ws_conn_error(w, "handshake", err);
       return false;
    }
@@ -422,6 +436,8 @@ out:
 /* Lifetime */
 
 static void websocket_destroy(websocket *w) {
+   net_url_free(&w->url);
+   free(w->url_str);
    net_strv_free(w->headers);
    net_strv_free(w->protocols);
    free(w->out);
@@ -489,8 +505,12 @@ websocket *websocket_start(const websocket_desc *desc,
    websocket *w = calloc(1, sizeof(*w));
    if (!w)
       return NULL;
-   if (!r.url || net_url_parse(r.url, &w->url) != 0 ||
-       w->url.scheme != NET_WS) {
+   if (!r.url || net_url_parse(r.url, &w->url) != 0) {
+      free(w);
+      return NULL;
+   }
+   if (w->url.scheme != NET_WS) {
+      net_url_free(&w->url);
       free(w);
       return NULL;
    }
