@@ -184,6 +184,12 @@ static void on_data(http *h, const char *data, size_t len, void *ud) {
 - Defaults: 10 s connect timeout, 120 s idle timeout, no total timeout
   (`timeout_ms` bounds the whole request, redirects included, like
   `AbortSignal.timeout`).
+- Like a browser, at most 6 requests run at once per host (port and TLS
+  included; `#define NET_MAX_PER_HOST` with `WEBC_IMPLEMENTATION` to
+  change it), the rest wait their turn, and connections are kept alive and
+  reused for 30 s. A kept connection the server has closed is detected
+  before reuse; an idempotent request (not POST) that fails on one is sent
+  again once on a new connection.
 - Your `Host` and `User-Agent` replace the library's; `Content-Length`,
   `Transfer-Encoding` and `Connection` are dropped, since the library frames
   the body itself. In a WebSocket handshake only `Host` can be replaced.

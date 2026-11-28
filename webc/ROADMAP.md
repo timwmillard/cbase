@@ -234,13 +234,20 @@ webc should too, without a blocking call.
       URL; Location is resolved by `net_url_resolve` (RFC 3986).
 - [x] **Total request timeout** (`timeout_ms`, 0 = none) alongside connect
       and idle. (Also in the browser backend: `setTimeout` + abort.)
-- [ ] **Per-host concurrency limit** (default 6, like browsers): further
+- [x] **Per-host concurrency limit** (default 6, like browsers): further
       requests to the same host wait for a slot. Without it, a screen that
       loads 40 avatars starts 40 threads and 40 TLS handshakes.
-- [ ] **Keep-alive / connection reuse**, after the limit: a small pool keyed
+- [x] **Keep-alive / connection reuse**, after the limit: a small pool keyed
       by (host, port, tls) with idle eviction, replacing the hard-coded
       `Connection: close` (`http_proto.c:54`). The one bigger feature that
       earns its complexity for desktop clients; keep it internal and small.
+      Done in `http.c` (~200 lines): one global table under a static lock;
+      a slot is held from start to the end of the body, so connections per
+      host stay within the limit; the wait honours `timeout_ms` and
+      `http_free`; idle connections expire after 30 s (lazily, no thread)
+      and are checked before reuse; idempotent requests retry once on a
+      reused connection that fails before any answer. The limit is a
+      compile-time `NET_MAX_PER_HOST`, not a desc field, since it is global.
 - [ ] **Cancellable DNS** on Unix and Windows. `getaddrinfo` ignores the
       deadline and `net_conn_cancel`. `*_free` already doesn't block on it,
       so this is about timeouts being honoured and threads not lingering:
@@ -449,6 +456,6 @@ Browser parity first: the items that make native behave like `fetch` /
 7. ~~Prototype browser HTTP streaming (`EM_JS` fetch shim), then the browser
    HTTP backend~~ done
 8. ~~Total timeout, smaller fixes~~ done
-9. Per-host limit, then keep-alive
+9. ~~Per-host limit, then keep-alive~~ done
 10. SSE id/retry, TLS options
 11. The rest as needed

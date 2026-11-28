@@ -410,7 +410,7 @@ static void test_http_request(void) {
    CHECK(strstr(req, "999") == NULL && strstr(req, "keep-alive") == NULL);
    CHECK(strstr(req, "chunked") == NULL && strstr(req, "X-Keep: 1"));
    CHECK(strstr(req, "\r\nContent-Length: 3\r\n") != NULL);
-   CHECK(strstr(req, "\r\nConnection: close\r\n") != NULL);
+   CHECK(strstr(req, "Connection") == NULL);
    CHECK(http_header_is("Content-Length : 1", "content-length"));
    CHECK(!http_header_is("Content-Lengthy: 1", "content-length"));
    CHECK(!http_header_is("no colon", "no colon"));

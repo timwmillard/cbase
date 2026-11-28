@@ -70,7 +70,7 @@ int http_build_request(char *out, size_t cap, const char *method,
       APPEND("User-Agent: net/1\r\n");
    if (has_body)
       APPEND("Content-Length: %zu\r\n", body_len);
-   APPEND("Connection: close\r\n\r\n");
+   APPEND("\r\n"); // HTTP/1.1: the connection stays open (keep-alive)
 #undef APPEND
    return (int)n;
 }

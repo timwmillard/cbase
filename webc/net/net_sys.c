@@ -41,6 +41,27 @@ void net_mutex_unlock(net_mutex *m) {
    LeaveCriticalSection(m);
 }
 
+void net_slock_lock(net_slock *l) {
+   AcquireSRWLockExclusive(l);
+}
+
+void net_slock_unlock(net_slock *l) {
+   ReleaseSRWLockExclusive(l);
+}
+
+void net_scond_wait(net_scond *c, net_slock *l, int64_t deadline) {
+   DWORD ms = INFINITE;
+   if (deadline >= 0) {
+      int64_t left = deadline - net_now_ms();
+      ms = left <= 0 ? 0 : left > 86400000 ? 86400000 : (DWORD)left;
+   }
+   SleepConditionVariableSRW(c, l, ms, 0);
+}
+
+void net_scond_broadcast(net_scond *c) {
+   WakeAllConditionVariable(c);
+}
+
 static DWORD WINAPI thread_main(LPVOID arg) {
    thread_start s = *(thread_start *)arg;
    free(arg);
@@ -87,6 +108,38 @@ void net_mutex_lock(net_mutex *m) {
 
 void net_mutex_unlock(net_mutex *m) {
    pthread_mutex_unlock(m);
+}
+
+void net_slock_lock(net_slock *l) {
+   pthread_mutex_lock(l);
+}
+
+void net_slock_unlock(net_slock *l) {
+   pthread_mutex_unlock(l);
+}
+
+void net_scond_wait(net_scond *c, net_slock *l, int64_t deadline) {
+   if (deadline < 0) {
+      pthread_cond_wait(c, l);
+      return;
+   }
+   int64_t left = deadline - net_now_ms();
+   if (left <= 0)
+      return;
+   // The condition's clock is the wall clock; only the interval matters.
+   struct timespec ts;
+   clock_gettime(CLOCK_REALTIME, &ts);
+   ts.tv_sec += (time_t)(left / 1000);
+   ts.tv_nsec += (long)(left % 1000) * 1000000;
+   if (ts.tv_nsec >= 1000000000) {
+      ts.tv_sec++;
+      ts.tv_nsec -= 1000000000;
+   }
+   pthread_cond_timedwait(c, l, &ts);
+}
+
+void net_scond_broadcast(net_scond *c) {
+   pthread_cond_broadcast(c);
 }
 
 static void *thread_main(void *arg) {

@@ -1,8 +1,14 @@
 /* HTTP client over the core (net_conn.h): one thread per request sends it,
  * reads the head and streams the body to the callbacks.
  *
+ * Requests share a small pool: at most NET_MAX_PER_HOST run at once per
+ * (host, port, tls), like a browser, and a connection whose response ended
+ * cleanly is kept for the next request there (keep-alive) for up to
+ * POOL_IDLE_MS.
+ *
  * Locks: cb_lock is held while a callback runs (so http_free can wait for
- * it); lock guards conn and the flags. Order: cb_lock, lock.
+ * it); lock guards conn and the flags; pool.lock guards the pool. Order:
+ * cb_lock, pool.lock, lock.
  */
 
 // The browser build uses its own backend (http_emscripten.c).
@@ -25,6 +31,11 @@
 #define DEFAULT_MAX_BODY_SIZE      ((size_t)64 << 20)
 #define DEFAULT_MAX_REDIRECTS      5
 #define READ_SIZE                  16384
+#define POOL_IDLE_MS               30000
+
+#ifndef NET_MAX_PER_HOST
+#define NET_MAX_PER_HOST 6 // requests at once to one (host, port, tls)
+#endif
 
 struct http {
    void (*on_response)(http *h, const http_response *res, void *user_data);
@@ -52,6 +63,12 @@ struct http {
 
    net_mutex cb_lock;
    bool freed; // under cb_lock: no more callbacks
+
+   // Network thread only: the pool slot this request holds.
+   bool slot, dialed, reused; // reused: conn came from the pool
+   char slot_host[256];
+   int slot_port;
+   bool slot_tls;
 
    net_mutex lock;
    net_conn *conn; // NULL once the network thread has closed it
@@ -203,18 +220,183 @@ static bool decode(http *h, http_body *b, const char *buf, size_t len,
    return true;
 }
 
-// Connects, sends the request on h->conn and reads the response head into
-// buf (HTTP_HEAD_MAX): *len bytes, the head is the first *used.
+/* The pool */
+
+typedef struct {
+   char host[256];
+   int port;
+   bool tls;
+   int active; // requests holding a slot
+   int n_idle;
+   net_conn *idle[NET_MAX_PER_HOST];
+   int64_t idle_since[NET_MAX_PER_HOST];
+} pool_host;
+
+static struct {
+   net_slock lock;
+   net_scond cond; // a slot came free, or a request was freed
+   pool_host *hosts;
+   size_t n, cap;
+} pool = {NET_SLOCK_INIT, NET_SCOND_INIT, NULL, 0, 0};
+
+// pool.lock held. NULL when out of memory (create) or absent.
+static pool_host *pool_find(const char *host, int port, bool tls,
+                            bool create) {
+   for (size_t i = 0; i < pool.n; i++) {
+      pool_host *p = &pool.hosts[i];
+      if (p->port == port && p->tls == tls && strcmp(p->host, host) == 0)
+         return p;
+   }
+   if (!create)
+      return NULL;
+   if (pool.n == pool.cap) {
+      size_t cap = pool.cap ? pool.cap * 2 : 8;
+      pool_host *hs = realloc(pool.hosts, cap * sizeof(*hs));
+      if (!hs)
+         return NULL;
+      pool.hosts = hs;
+      pool.cap = cap;
+   }
+   pool_host *p = &pool.hosts[pool.n++];
+   memset(p, 0, sizeof(*p));
+   snprintf(p->host, sizeof(p->host), "%s", host);
+   p->port = port;
+   p->tls = tls;
+   return p;
+}
+
+// pool.lock held. Moves idle connections past POOL_IDLE_MS into out (up to
+// cap; the rest go next time) and drops unused entries. Returns how many.
+static size_t pool_expire(net_conn **out, size_t cap) {
+   int64_t now = net_now_ms();
+   size_t n = 0;
+   for (size_t i = 0; i < pool.n;) {
+      pool_host *p = &pool.hosts[i];
+      for (int k = 0; k < p->n_idle && n < cap;) {
+         if (now - p->idle_since[k] < POOL_IDLE_MS) {
+            k++;
+            continue;
+         }
+         out[n++] = p->idle[k];
+         p->n_idle--;
+         p->idle[k] = p->idle[p->n_idle];
+         p->idle_since[k] = p->idle_since[p->n_idle];
+      }
+      if (p->active == 0 && p->n_idle == 0)
+         pool.hosts[i] = pool.hosts[--pool.n];
+      else
+         i++;
+   }
+   return n;
+}
+
+static void free_conns(net_conn **conns, size_t n) {
+   for (size_t i = 0; i < n; i++)
+      net_conn_free(conns[i]);
+}
+
+static bool is_aborted(http *h) {
+   net_mutex_lock(&h->lock);
+   bool a = h->aborted;
+   net_mutex_unlock(&h->lock);
+   return a;
+}
+
+// Waits for a slot to h->url's host and takes it, with an idle connection
+// when the pool has one (*reused). False with err set on timeout or after
+// http_free.
+static bool pool_acquire(http *h, net_conn **reused, net_error *err) {
+   *reused = NULL;
+   net_conn *expired[8];
+   size_t n_expired;
+   bool ok = false;
+   net_slock_lock(&pool.lock);
+   n_expired = pool_expire(expired, 8);
+   for (;;) {
+      if (is_aborted(h)) {
+         net_error_set(err, NET_ERR_CANCELLED, "cancelled");
+         break;
+      }
+      pool_host *p = pool_find(h->url.host, h->url.port, h->url.secure, true);
+      if (!p) {
+         net_error_set(err, NET_ERR_NOMEM, "out of memory");
+         break;
+      }
+      if (p->n_idle > 0) {
+         *reused = p->idle[--p->n_idle]; // the most recent
+         p->active++;
+         ok = true;
+         break;
+      }
+      if (p->active < NET_MAX_PER_HOST) {
+         p->active++;
+         ok = true;
+         break;
+      }
+      if (past_end(h)) {
+         total_timeout(h, err);
+         break;
+      }
+      net_scond_wait(&pool.cond, &pool.lock, h->end);
+   }
+   net_slock_unlock(&pool.lock);
+   free_conns(expired, n_expired);
+   if (ok) {
+      h->slot = true;
+      snprintf(h->slot_host, sizeof(h->slot_host), "%s", h->url.host);
+      h->slot_port = h->url.port;
+      h->slot_tls = h->url.secure;
+   }
+   return ok;
+}
+
+// Gives back h's slot, and keep (may be NULL) as an idle connection.
+static void pool_release(http *h, net_conn *keep) {
+   if (!h->slot) {
+      net_conn_free(keep);
+      return;
+   }
+   h->slot = false;
+   net_slock_lock(&pool.lock);
+   pool_host *p = pool_find(h->slot_host, h->slot_port, h->slot_tls, false);
+   if (p) {
+      p->active--;
+      if (keep && p->n_idle < NET_MAX_PER_HOST) {
+         p->idle[p->n_idle] = keep;
+         p->idle_since[p->n_idle++] = net_now_ms();
+         keep = NULL;
+      }
+   }
+   net_scond_broadcast(&pool.cond);
+   net_slock_unlock(&pool.lock);
+   net_conn_free(keep);
+}
+
+// Wakes requests waiting for a slot, so a freed one notices.
+static void pool_wake(void) {
+   net_slock_lock(&pool.lock);
+   net_scond_broadcast(&pool.cond);
+   net_slock_unlock(&pool.lock);
+}
+
+// Connects (unless h->conn came from the pool), sends the request on
+// h->conn and reads the response head into buf (HTTP_HEAD_MAX): *len bytes,
+// the head is the first *used.
 static bool exchange(http *h, char *buf, size_t *len, size_t *used,
                      http_head *hd, net_error *err) {
    net_conn *c = h->conn;
+   *len = 0;
    int64_t deadline = capped(h, net_now_ms() + h->connect_timeout_ms);
-   if (!net_conn_dial(c, h->url.host, h->url.port, h->url.secure, deadline)) {
-      if (net_conn_code(c) == NET_ERR_TIMEOUT && past_end(h))
-         total_timeout(h, err);
-      else
-         net_error_set(err, net_conn_code(c), "%s", net_conn_error(c));
-      return false;
+   if (!h->dialed) {
+      if (!net_conn_dial(c, h->url.host, h->url.port, h->url.secure,
+                         deadline)) {
+         if (net_conn_code(c) == NET_ERR_TIMEOUT && past_end(h))
+            total_timeout(h, err);
+         else
+            net_error_set(err, net_conn_code(c), "%s", net_conn_error(c));
+         return false;
+      }
+      h->dialed = true;
    }
 
    // Room for everything http_build_request writes.
@@ -245,7 +427,6 @@ static bool exchange(http *h, char *buf, size_t *len, size_t *used,
    }
 
    bool head_request = strcmp(h->method, "HEAD") == 0;
-   *len = 0;
    for (;;) {
       int ok = *len ? http_parse_head(buf, *len, head_request, hd, used,
                                       err->message, sizeof(err->message))
@@ -317,14 +498,15 @@ static void drop_headers(http *h, const char *const *names) {
    h->headers[out] = NULL;
 }
 
-// A new connection for the next request; the old one is freed. False if
-// http_free came first.
-static bool reconnect(http *h, net_error *err) {
-   net_conn *fresh = net_conn_new();
+// Replaces h->conn with pooled (already connected), or with a new one when
+// pooled is NULL; the old one is freed. False if http_free came first.
+static bool reconnect(http *h, net_conn *pooled, net_error *err) {
+   net_conn *fresh = pooled ? pooled : net_conn_new();
    if (!fresh) {
       net_error_set(err, NET_ERR_NOMEM, "out of memory");
       return false;
    }
+   h->dialed = h->reused = pooled != NULL;
    net_mutex_lock(&h->lock);
    net_conn *old = h->conn;
    bool aborted = h->aborted;
@@ -380,10 +562,46 @@ static bool follow(http *h, const http_head *hd, const char *loc,
    }
    net_url_free(&h->url);
    h->url = next;
-   return reconnect(h, err);
+   return reconnect(h, NULL, err);
 }
 
 /* The request */
+
+// A pooled connection still open: nothing to read and not closed.
+static bool ascii_eq_n(const char *a, const char *b, size_t n) {
+   for (size_t i = 0; i < n; i++) {
+      if (tolower((unsigned char)a[i]) != tolower((unsigned char)b[i]))
+         return false;
+   }
+   return true;
+}
+
+static bool conn_alive(net_conn *c) {
+   char b;
+   return net_conn_read(c, &b, 1) == NET_CONN_AGAIN;
+}
+
+static bool idempotent(const char *method) {
+   static const char *const ok[] = {"GET",    "HEAD",  "OPTIONS",
+                                    "PUT",    "DELETE", "TRACE", NULL};
+   for (int i = 0; ok[i]; i++) {
+      if (strcmp(method, ok[i]) == 0)
+         return true;
+   }
+   return false;
+}
+
+// The response's Connection header has "close".
+static bool says_close(const http_head *hd) {
+   size_t len;
+   const char *v = http_header_find(hd->headers, hd->headers_len, "connection",
+                                    &len);
+   for (size_t i = 0; v && i + 5 <= len; i++) {
+      if (ascii_eq_n(v + i, "close", 5))
+         return true;
+   }
+   return false;
+}
 
 static void request(http *h, net_error *err) {
    char *buf = malloc(HTTP_HEAD_MAX);
@@ -393,9 +611,27 @@ static void request(http *h, net_error *err) {
    }
    size_t len = 0, used = 0;
    http_head hd;
+   bool keep = false;
    for (int redirects = 0;; redirects++) {
-      if (!exchange(h, buf, &len, &used, &hd, err))
+      net_conn *pooled;
+      if (!pool_acquire(h, &pooled, err))
          goto out;
+      if (pooled && !reconnect(h, pooled, err))
+         goto out;
+      // The server may have closed an idle connection: check before use.
+      if (h->reused && !conn_alive(h->conn) && !reconnect(h, NULL, err))
+         goto out;
+      if (!exchange(h, buf, &len, &used, &hd, err)) {
+         // A reused connection that failed before any answer was probably
+         // closed under us; send an idempotent request again, once.
+         bool retry = h->reused && len == 0 && err->code == NET_ERR_CLOSED &&
+                      idempotent(h->method);
+         if (!retry || !reconnect(h, NULL, err))
+            goto out;
+         *err = (net_error){0};
+         if (!exchange(h, buf, &len, &used, &hd, err))
+            goto out;
+      }
       size_t loc_len = 0;
       const char *loc =
           is_redirect(hd.status) && h->max_redirects >= 0
@@ -409,6 +645,7 @@ static void request(http *h, net_error *err) {
                        h->max_redirects);
          goto out;
       }
+      pool_release(h, NULL); // this connection's body isn't read: not kept
       if (!follow(h, &hd, loc, loc_len, err))
          goto out;
    }
@@ -440,8 +677,20 @@ static void request(http *h, net_error *err) {
       if (!decode(h, &b, buf, (size_t)r, err))
          break;
    }
+   keep = b.done && !err->code && b.kind != HTTP_BODY_CLOSE &&
+          hd.version == 11 && !says_close(&hd);
 out:
    free(buf);
+   net_conn *kept = NULL;
+   if (keep) {
+      net_mutex_lock(&h->lock);
+      if (!h->aborted) { // a cancelled connection can't be reused
+         kept = h->conn;
+         h->conn = NULL;
+      }
+      net_mutex_unlock(&h->lock);
+   }
+   pool_release(h, kept);
 }
 
 /* Lifetime */
@@ -565,6 +814,8 @@ void http_free(http *h) {
    net_mutex_unlock(&h->lock);
    if (free_now)
       http_destroy(h);
+   else
+      pool_wake(); // in case it is waiting for a slot
 }
 
 #endif

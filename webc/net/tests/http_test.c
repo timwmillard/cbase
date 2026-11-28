@@ -7,6 +7,7 @@
 #include <netinet/in.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -66,15 +67,50 @@ static bool send_chunk(int fd, const char *s) {
    return SEND(fd, size) && SEND(fd, s) && SEND(fd, "\r\n");
 }
 
-static void respond(int fd, const char *path, const char *headers,
+static atomic_int conn_seq, in_flight, peak;
+
+// Answers one request. Returns whether the connection can take another
+// (keep-alive): only for answers framed by Content-Length.
+static bool respond(int fd, int conn_id, const char *path, const char *headers,
                     const char *body, size_t body_len) {
    char buf[512];
-   if (strcmp(path, "/length") == 0) {
+   bool keep = true;
+   if (strcmp(path, "/conn") == 0) {
+      snprintf(buf, sizeof(buf), "%d", conn_id);
+      char head[128];
+      snprintf(head, sizeof(head),
+               "HTTP/1.1 200 OK\r\nContent-Length: %zu\r\n\r\n",
+               strlen(buf));
+      SEND(fd, head);
+      SEND(fd, buf);
+   } else if (strcmp(path, "/hold") == 0) {
+      int now = atomic_fetch_add(&in_flight, 1) + 1;
+      int p = atomic_load(&peak);
+      while (now > p && !atomic_compare_exchange_weak(&peak, &p, now)) {
+      }
+      sleep_ms(150);
+      atomic_fetch_sub(&in_flight, 1);
+      SEND(fd, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+   } else if (strcmp(path, "/peak") == 0) {
+      snprintf(buf, sizeof(buf), "%d", atomic_exchange(&peak, 0));
+      char head[128];
+      snprintf(head, sizeof(head),
+               "HTTP/1.1 200 OK\r\nContent-Length: %zu\r\n\r\n",
+               strlen(buf));
+      SEND(fd, head);
+      SEND(fd, buf);
+   } else if (strcmp(path, "/drop-after") == 0) {
+      // Looks reusable, but the server closes it.
+      SEND(fd, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+      keep = false;
+   } else if (strcmp(path, "/length") == 0) {
       SEND(fd, "HTTP/1.1 200 OK\r\nContent-Length: 11\r\nX-Test: yes\r\n\r\n"
                "hello world");
    } else if (strcmp(path, "/chunked") == 0) {
       SEND(fd, "HTTP/1.1 100 Continue\r\n\r\n"
-               "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
+               "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n"
+               "Connection: close\r\n\r\n");
+      keep = false;
       const char *parts[] = {"one ", "two ", "three", NULL};
       for (int i = 0; parts[i]; i++) {
          send_chunk(fd, parts[i]);
@@ -83,9 +119,11 @@ static void respond(int fd, const char *path, const char *headers,
       SEND(fd, "0\r\n\r\n");
    } else if (strcmp(path, "/close") == 0) {
       SEND(fd, "HTTP/1.0 200 OK\r\n\r\nuntil the end");
+      keep = false;
    } else if (strcmp(path, "/event_source") == 0) {
       SEND(fd, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
-               "Transfer-Encoding: chunked\r\n\r\n");
+               "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n");
+      keep = false;
       send_chunk(fd, ": keep-alive\n\n");
       for (int i = 1; i <= 3; i++) {
          snprintf(buf, sizeof(buf), "data: {\"n\":%d}\n\n", i);
@@ -162,24 +200,33 @@ static void respond(int fd, const char *path, const char *headers,
       SEND(fd, buf);
       send_str(fd, body, body_len);
    } else if (strcmp(path, "/slow") == 0) {
-      SEND(fd, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
+      SEND(fd, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n"
+               "Connection: close\r\n\r\n");
+      keep = false;
       send_chunk(fd, "first");
       sleep_ms(1500);
    } else if (strcmp(path, "/forever") == 0) {
-      SEND(fd, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
+      SEND(fd, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n"
+               "Connection: close\r\n\r\n");
+      keep = false;
       for (int i = 0; i < 200 && send_chunk(fd, "tick "); i++)
          sleep_ms(10);
    } else if (strcmp(path, "/truncated") == 0) {
       SEND(fd, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nshort");
+      keep = false;
    } else {
       SEND(fd, "garbage\r\n\r\n");
+      keep = false;
    }
+   return keep;
 }
 
 static void *serve(void *arg) {
    int fd = (int)(intptr_t)arg;
+   int conn_id = atomic_fetch_add(&conn_seq, 1) + 1;
    enum { REQ_MAX = 1 << 16 };
    char *buf = malloc(REQ_MAX);
+next_request:;
    size_t len = 0;
    char *end = NULL;
    while (!end && len < REQ_MAX - 1) {
@@ -206,7 +253,8 @@ static void *serve(void *arg) {
    char path[256] = "";
    sscanf(buf, "%*s %255s", path);
    *end = '\0';
-   respond(fd, path, buf, buf + head_len, body_len);
+   if (respond(fd, conn_id, path, buf, buf + head_len, body_len))
+      goto next_request; // keep-alive: the client may send another
 out:
    free(buf);
    close(fd);
@@ -628,6 +676,100 @@ static void test_redirects(void) {
    result_free(&r);
 }
 
+static void test_keep_alive(void) {
+   // Two requests in a row share one connection.
+   result r;
+   char first[16], second[16];
+   result_init(&r);
+   http *h = get_buffered("/conn", &r, 0);
+   CHECK(wait_for(&r, false));
+   snprintf(first, sizeof(first), "%s", r.body ? r.body : "");
+   http_free(h);
+   result_free(&r);
+   result_init(&r);
+   h = get_buffered("/conn", &r, 0);
+   CHECK(wait_for(&r, false));
+   snprintf(second, sizeof(second), "%s", r.body ? r.body : "");
+   http_free(h);
+   result_free(&r);
+   CHECK(first[0] && strcmp(first, second) == 0);
+
+   // The server closes a connection that looked reusable: the next request
+   // still works (on a new connection).
+   for (int i = 0; i < 3; i++) {
+      result_init(&r);
+      h = get_buffered(i == 1 ? "/length" : "/drop-after", &r, 0);
+      CHECK(wait_for(&r, false));
+      CHECK(r.error[0] == '\0' && r.done_status == 200);
+      http_free(h);
+      result_free(&r);
+   }
+   // A POST is never sent twice, so it relies on the check before reuse:
+   // let the server's close arrive first.
+   for (int i = 0; i < 2; i++) {
+      sleep_ms(20);
+      result_init(&r);
+      const char *b = "x";
+      http *p = send_req(i ? "/echo" : "/drop-after", &r, NULL,
+                         &(http_request){.body = b, .body_len = 1});
+      CHECK(wait_for(&r, false));
+      CHECK(r.error[0] == '\0');
+      http_free(p);
+      result_free(&r);
+   }
+}
+
+static void test_host_limit(void) {
+   // Ten at once to one host: at most six run together, all finish.
+   enum { N = 10 };
+   result rs[N];
+   http *hs[N];
+   for (int i = 0; i < N; i++) {
+      result_init(&rs[i]);
+      hs[i] = get_buffered("/hold", &rs[i], 0);
+   }
+   for (int i = 0; i < N; i++) {
+      CHECK(wait_for(&rs[i], false));
+      CHECK(rs[i].error[0] == '\0' && rs[i].body &&
+            strcmp(rs[i].body, "ok") == 0);
+      http_free(hs[i]);
+      result_free(&rs[i]);
+   }
+   result r;
+   result_init(&r);
+   http *h = get_buffered("/peak", &r, 0);
+   CHECK(wait_for(&r, false));
+   CHECK(r.body && atoi(r.body) >= 2 && atoi(r.body) <= 6);
+   http_free(h);
+   result_free(&r);
+
+   // Queued behind six: the total timeout counts the wait, and http_free
+   // wakes a waiter without a callback.
+   for (int i = 0; i < 6; i++) {
+      result_init(&rs[i]);
+      hs[i] = get_buffered("/hold", &rs[i], 0);
+   }
+   sleep_ms(30);
+   result_init(&r);
+   r.buffered = true;
+   h = get("/length", &r, &(http_desc){.timeout_ms = 50});
+   CHECK(wait_for(&r, false));
+   CHECK(r.error_code == NET_ERR_TIMEOUT && r.done_status == -1);
+   http_free(h);
+   result_free(&r);
+   result_init(&r);
+   h = get_buffered("/length", &r, 0);
+   http_free(h); // while it waits for a slot
+   sleep_ms(50);
+   CHECK(r.dones == 0);
+   result_free(&r);
+   for (int i = 0; i < 6; i++) {
+      CHECK(wait_for(&rs[i], false) && rs[i].error[0] == '\0');
+      http_free(hs[i]);
+      result_free(&rs[i]);
+   }
+}
+
 static void test_sse_stream(void) {
    result r;
    result_init(&r);
@@ -742,6 +884,8 @@ int main(void) {
    test_post_and_big();
    test_buffered();
    test_redirects();
+   test_keep_alive();
+   test_host_limit();
    test_sse_stream();
    test_errors();
    test_free_mid_stream();

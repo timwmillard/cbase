@@ -19,9 +19,18 @@
 #endif
 #include <windows.h>
 typedef CRITICAL_SECTION net_mutex;
+// A lock and condition that need no init call, for globals.
+typedef SRWLOCK net_slock;
+typedef CONDITION_VARIABLE net_scond;
+#define NET_SLOCK_INIT SRWLOCK_INIT
+#define NET_SCOND_INIT CONDITION_VARIABLE_INIT
 #else
 #include <pthread.h>
 typedef pthread_mutex_t net_mutex;
+typedef pthread_mutex_t net_slock;
+typedef pthread_cond_t net_scond;
+#define NET_SLOCK_INIT PTHREAD_MUTEX_INITIALIZER
+#define NET_SCOND_INIT PTHREAD_COND_INITIALIZER
 #endif
 
 #if defined(_MSC_VER) && !defined(__clang__)
@@ -34,6 +43,13 @@ NET_INTERNAL void net_mutex_init(net_mutex *m);
 NET_INTERNAL void net_mutex_destroy(net_mutex *m);
 NET_INTERNAL void net_mutex_lock(net_mutex *m);
 NET_INTERNAL void net_mutex_unlock(net_mutex *m);
+
+NET_INTERNAL void net_slock_lock(net_slock *l);
+NET_INTERNAL void net_slock_unlock(net_slock *l);
+// Waits with l held until a broadcast or deadline (net_now_ms; -1: none).
+// May wake early: callers loop on their condition.
+NET_INTERNAL void net_scond_wait(net_scond *c, net_slock *l, int64_t deadline);
+NET_INTERNAL void net_scond_broadcast(net_scond *c);
 
 // Runs fn(arg) on a new detached thread, with SIGPIPE blocked on POSIX.
 NET_INTERNAL bool net_thread_start(void (*fn)(void *), void *arg);
