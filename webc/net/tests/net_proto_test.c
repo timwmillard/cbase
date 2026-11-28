@@ -22,6 +22,70 @@ static void hex(const uint8_t *b, size_t n, char *out) {
       snprintf(out + i * 2, 3, "%02x", b[i]);
 }
 
+// Resolves ref against base and checks the formatted result (NULL: fails).
+static void check_resolve(const char *base, const char *ref, const char *want) {
+   net_url b, u;
+   CHECK(net_url_parse(base, &b) == 0);
+   int rc = net_url_resolve(&b, ref, strlen(ref), &u);
+   char got[4096] = "";
+   if (rc == 0)
+      net_url_format(&u, got, sizeof(got));
+   if (want ? rc != 0 || strcmp(got, want) != 0 : rc == 0) {
+      fprintf(stderr, "resolve(%s, %s) = %s, want %s\n", base, ref,
+              rc == 0 ? got : "(fail)", want ? want : "(fail)");
+      failures++;
+   }
+}
+
+static void test_url_resolve(void) {
+   const char *b = "http://a.com/b/c/d;p?q";
+   // RFC 3986 5.4.1, the ones that apply to http
+   check_resolve(b, "g", "http://a.com/b/c/g");
+   check_resolve(b, "./g", "http://a.com/b/c/g");
+   check_resolve(b, "g/", "http://a.com/b/c/g/");
+   check_resolve(b, "/g", "http://a.com/g");
+   check_resolve(b, "//g", "http://g/");
+   check_resolve(b, "?y", "http://a.com/b/c/d;p?y");
+   check_resolve(b, "g?y", "http://a.com/b/c/g?y");
+   check_resolve(b, "#s", "http://a.com/b/c/d;p?q");
+   check_resolve(b, "g#s", "http://a.com/b/c/g");
+   check_resolve(b, "", "http://a.com/b/c/d;p?q");
+   check_resolve(b, ".", "http://a.com/b/c/");
+   check_resolve(b, "./", "http://a.com/b/c/");
+   check_resolve(b, "..", "http://a.com/b/");
+   check_resolve(b, "../", "http://a.com/b/");
+   check_resolve(b, "../g", "http://a.com/b/g");
+   check_resolve(b, "../..", "http://a.com/");
+   check_resolve(b, "../../g", "http://a.com/g");
+   check_resolve(b, "../../../g", "http://a.com/g");
+   check_resolve(b, "/./g", "http://a.com/g");
+   check_resolve(b, "/../g", "http://a.com/g");
+   check_resolve(b, "g.", "http://a.com/b/c/g.");
+   check_resolve(b, "..g", "http://a.com/b/c/..g");
+   check_resolve(b, "./../g", "http://a.com/b/g");
+   check_resolve(b, "g/./h", "http://a.com/b/c/g/h");
+   check_resolve(b, "g/../h", "http://a.com/b/c/h");
+   check_resolve(b, "g?y/./x", "http://a.com/b/c/g?y/./x");
+   // Absolute
+   check_resolve(b, "https://x.org:8443/a/../b?c", "https://x.org:8443/b?c");
+   check_resolve("https://a.com/", "//cdn.a.com/x", "https://cdn.a.com/x");
+   check_resolve(b, " /padded ", "http://a.com/padded");
+   check_resolve("http://h:8080/a", "/b", "http://h:8080/b");
+   check_resolve(b, "ftp://x/", NULL);
+   check_resolve(b, "ws://x/", NULL); // not an http URL
+   check_resolve(b, "/a b", NULL);
+   check_resolve(b, "http://", NULL);
+
+   net_url x, y;
+   net_url_parse("http://A.com/x", &x);
+   net_url_parse("http://a.COM:80/y", &y);
+   CHECK(net_url_same_origin(&x, &y));
+   net_url_parse("https://a.com/x", &y);
+   CHECK(!net_url_same_origin(&x, &y));
+   net_url_parse("http://a.com:81/x", &y);
+   CHECK(!net_url_same_origin(&x, &y));
+}
+
 static void test_url(void) {
    net_url u;
    CHECK(net_url_parse("wss://example.com/socket?vsn=2.0.0", &u) == 0);
@@ -458,6 +522,7 @@ int main(void) {
    test_frames();
    test_fragments_and_control();
    test_http_request();
+   test_url_resolve();
    test_http_head();
    test_http_body();
    test_sse();

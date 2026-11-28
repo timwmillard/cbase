@@ -51,6 +51,7 @@ typedef struct {
 typedef struct http http;
 
 typedef struct {
+   const char *url;     // the URL that answered, after any redirects
    int status;
    int version;         // 10 or 11: HTTP/1.0 or HTTP/1.1
    const char *reason;  // the reason phrase ("Not Found"), may be ""
@@ -76,6 +77,11 @@ typedef struct {
    int connect_timeout_ms; // 0 = default (10 s)
    int idle_timeout_ms;    // 0 = default (120 s), -1 = none
    size_t max_body_size;   // buffered mode: 0 = default (64 MiB)
+   // Redirects (301, 302, 303, 307, 308) are followed like fetch does: 303,
+   // and 301 / 302 after a POST, become a GET without the body;
+   // Authorization and Cookie are not sent to another origin; https -> http
+   // fails. Only the final response reaches the callbacks.
+   int max_redirects; // 0 = default (5), -1 = don't follow
 
    // Run on a network thread: on_response once the head arrives, on_data for
    // each piece of the body, and on_done exactly once, last. A non-2xx status

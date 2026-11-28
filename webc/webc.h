@@ -88,6 +88,7 @@ typedef struct {
 typedef struct http http;
 
 typedef struct {
+   const char *url;     // the URL that answered, after any redirects
    int status;
    int version;         // 10 or 11: HTTP/1.0 or HTTP/1.1
    const char *reason;  // the reason phrase ("Not Found"), may be ""
@@ -113,6 +114,11 @@ typedef struct {
    int connect_timeout_ms; // 0 = default (10 s)
    int idle_timeout_ms;    // 0 = default (120 s), -1 = none
    size_t max_body_size;   // buffered mode: 0 = default (64 MiB)
+   // Redirects (301, 302, 303, 307, 308) are followed like fetch does: 303,
+   // and 301 / 302 after a POST, become a GET without the body;
+   // Authorization and Cookie are not sent to another origin; https -> http
+   // fails. Only the final response reaches the callbacks.
+   int max_redirects; // 0 = default (5), -1 = don't follow
 
    // Run on a network thread: on_response once the head arrives, on_data for
    // each piece of the body, and on_done exactly once, last. A non-2xx status
@@ -543,6 +549,20 @@ NET_INTERNAL int net_url_parse(const char *url, net_url *u);
 // Returns the length, or -1 if it doesn't fit.
 NET_INTERNAL int net_url_host_header(const net_url *u, char *out, size_t cap);
 
+// The URL back as a string ("https://host[:port]/path?query"). Returns the
+// length, or -1 if it doesn't fit.
+NET_INTERNAL int net_url_format(const net_url *u, char *out, size_t cap);
+
+// Resolves ref (e.g. a Location header, not NUL-terminated) against base, as
+// RFC 3986 section 5: absolute, //host, /path, ?query or a relative path,
+// with . and .. segments removed; the fragment is dropped. 0 on success, -1
+// if the result isn't a usable URL of base's kind (http or ws).
+NET_INTERNAL int net_url_resolve(const net_url *base, const char *ref,
+                                 size_t ref_len, net_url *out);
+
+// Same scheme, host (case-insensitive) and port.
+NET_INTERNAL bool net_url_same_origin(const net_url *a, const net_url *b);
+
 #endif
 /* -- end net/net_url.h -- */
 
@@ -642,6 +662,170 @@ int net_url_host_header(const net_url *u, char *out, size_t cap) {
    else
       n = snprintf(out, cap, "%s%s%s:%d", open, u->host, close, u->port);
    return n < 0 || (size_t)n >= cap ? -1 : n;
+}
+
+int net_url_format(const net_url *u, char *out, size_t cap) {
+   const char *scheme = u->scheme == NET_HTTP ? (u->secure ? "https" : "http")
+                                              : (u->secure ? "wss" : "ws");
+   char host[300];
+   if (net_url_host_header(u, host, sizeof(host)) < 0)
+      return -1;
+   int n = snprintf(out, cap, "%s://%s%s", scheme, host, u->path);
+   return n < 0 || (size_t)n >= cap ? -1 : n;
+}
+
+// Removes . and .. segments from the path in p[0..len) (RFC 3986 5.2.4),
+// writing a path starting with '/' to out. Returns its length.
+static size_t remove_dots(const char *p, size_t len, char *out) {
+   size_t n = 0;
+   size_t i = 0;
+   while (i < len) {
+      // One segment: from the '/' at i to the next '/' or the end.
+      size_t j = i + 1;
+      while (j < len && p[j] != '/')
+         j++;
+      const char *seg = p + i + 1;
+      size_t seg_len = j - i - 1;
+      bool last = j >= len;
+      if (seg_len == 1 && seg[0] == '.') {
+         if (last)
+            out[n++] = '/';
+      } else if (seg_len == 2 && seg[0] == '.' && seg[1] == '.') {
+         while (n > 0 && out[n - 1] != '/')
+            n--;
+         if (n > 0)
+            n--; // the '/' before the removed segment
+         if (last)
+            out[n++] = '/';
+      } else {
+         out[n++] = '/';
+         memcpy(out + n, seg, seg_len);
+         n += seg_len;
+      }
+      i = j;
+   }
+   if (n == 0)
+      out[n++] = '/';
+   return n;
+}
+
+int net_url_resolve(const net_url *base, const char *ref, size_t ref_len,
+                    net_url *out) {
+   // Drop the fragment and surrounding whitespace.
+   const char *hash = memchr(ref, '#', ref_len);
+   if (hash)
+      ref_len = (size_t)(hash - ref);
+   while (ref_len && (*ref == ' ' || *ref == '\t')) {
+      ref++;
+      ref_len--;
+   }
+   while (ref_len && (ref[ref_len - 1] == ' ' || ref[ref_len - 1] == '\t'))
+      ref_len--;
+
+   char origin[320];
+   if (net_url_format(base, origin, sizeof(origin)) < 0)
+      return -1;
+   size_t origin_len = strlen(origin) - strlen(base->path);
+
+   // scheme: or //, then the whole reference is (nearly) the URL.
+   size_t k = 0;
+   while (k < ref_len && (isalnum((unsigned char)ref[k]) || ref[k] == '+' ||
+                          ref[k] == '-' || ref[k] == '.'))
+      k++;
+   bool has_scheme = k > 0 && k < ref_len && ref[k] == ':' &&
+                     isalpha((unsigned char)ref[0]);
+
+   size_t path_cap = sizeof(out->path);
+   size_t cap = origin_len + 2 * path_cap + ref_len + 16;
+   char *joined = malloc(cap), *path = malloc(cap);
+   if (!joined || !path) {
+      free(joined);
+      free(path);
+      return -1;
+   }
+   int rc = -1;
+   size_t n = 0;
+   if (has_scheme || (ref_len >= 2 && ref[0] == '/' && ref[1] == '/')) {
+      if (!has_scheme) {
+         size_t s = (size_t)(strchr(origin, ':') - origin) + 1;
+         memcpy(joined, origin, s);
+         n = s;
+      }
+      memcpy(joined + n, ref, ref_len);
+      n += ref_len;
+      joined[n] = '\0';
+      net_url tmp;
+      if (net_url_parse(joined, &tmp) != 0 || tmp.scheme != base->scheme)
+         goto out;
+      // Normalise the path's dot segments too.
+      *out = tmp;
+      const char *q = strchr(tmp.path, '?');
+      size_t plen = q ? (size_t)(q - tmp.path) : strlen(tmp.path);
+      size_t m = remove_dots(tmp.path, plen, path);
+      int w = snprintf(out->path, path_cap, "%.*s%s", (int)m, path, q ? q : "");
+      rc = w < 0 || (size_t)w >= path_cap ? -1 : 0;
+      goto out;
+   }
+
+   // Same origin: build the path (with query), then normalise.
+   const char *bq = strchr(base->path, '?');
+   size_t base_plen = bq ? (size_t)(bq - base->path) : strlen(base->path);
+   size_t plen;
+   if (ref_len == 0) {
+      memcpy(joined, base->path, strlen(base->path) + 1);
+      plen = strlen(joined);
+   } else if (ref[0] == '?') {
+      memcpy(joined, base->path, base_plen);
+      memcpy(joined + base_plen, ref, ref_len);
+      plen = base_plen + ref_len;
+   } else if (ref[0] == '/') {
+      memcpy(joined, ref, ref_len);
+      plen = ref_len;
+   } else {
+      size_t dir = base_plen;
+      while (dir > 0 && base->path[dir - 1] != '/')
+         dir--;
+      memcpy(joined, base->path, dir);
+      memcpy(joined + dir, ref, ref_len);
+      plen = dir + ref_len;
+   }
+   joined[plen] = '\0';
+   const char *q = strchr(joined, '?');
+   size_t only = q ? (size_t)(q - joined) : plen;
+   size_t m = remove_dots(joined, only, path);
+   size_t qlen = plen - only;
+   if (m + qlen + 1 > path_cap)
+      goto out;
+   for (size_t i = 0; i < qlen; i++) {
+      if ((unsigned char)joined[only + i] <= 0x20 ||
+          (unsigned char)joined[only + i] == 0x7f)
+         goto out;
+   }
+   for (size_t i = 0; i < m; i++) {
+      if ((unsigned char)path[i] <= 0x20 || (unsigned char)path[i] == 0x7f)
+         goto out;
+   }
+   *out = *base;
+   memcpy(out->path, path, m);
+   memcpy(out->path + m, joined + only, qlen);
+   out->path[m + qlen] = '\0';
+   rc = 0;
+out:
+   free(joined);
+   free(path);
+   return rc;
+}
+
+bool net_url_same_origin(const net_url *a, const net_url *b) {
+   if (a->scheme != b->scheme || a->secure != b->secure || a->port != b->port)
+      return false;
+   for (size_t i = 0;; i++) {
+      if (tolower((unsigned char)a->host[i]) !=
+          tolower((unsigned char)b->host[i]))
+         return false;
+      if (!a->host[i])
+         return true;
+   }
 }
 /* -- end net/net_url.c -- */
 /* net_conn.h — the core: one TCP connection, optionally TLS, with the OS's
@@ -3877,6 +4061,7 @@ long http_body_decode(http_body *b, const char *in, size_t len,
 #define DEFAULT_CONNECT_TIMEOUT_MS 10000
 #define DEFAULT_IDLE_TIMEOUT_MS    120000
 #define DEFAULT_MAX_BODY_SIZE      ((size_t)64 << 20)
+#define DEFAULT_MAX_REDIRECTS      5
 #define READ_SIZE                  16384
 
 struct http {
@@ -3892,10 +4077,12 @@ struct http {
    size_t req_body_len;
    bool has_body;
    int connect_timeout_ms, idle_timeout_ms;
-   size_t max_body; // buffered mode (no on_data)
+   size_t max_body;   // buffered mode (no on_data)
+   int max_redirects; // -1: don't follow
 
    // Network thread only.
-   char *head; // a copy of the response head, once it arrived
+   char url_str[2400]; // h->url when the head arrived, for res.url
+   char *head;         // a copy of the response head, once it arrived
    http_response res;
    char *body; // buffered mode
    size_t body_len, body_cap;
@@ -3987,7 +4174,10 @@ static bool keep_head(http *h, const char *buf, size_t used,
    h->head[used] = '\0';
    size_t reason = (size_t)(hd->reason - buf);
    h->head[reason + hd->reason_len] = '\0'; // the CR ending the status line
+   if (net_url_format(&h->url, h->url_str, sizeof(h->url_str)) < 0)
+      h->url_str[0] = '\0';
    h->res = (http_response){
+       .url = h->url_str,
        .status = hd->status,
        .version = hd->version,
        .reason = h->head + reason,
@@ -4033,12 +4223,15 @@ static bool decode(http *h, http_body *b, const char *buf, size_t len,
    return true;
 }
 
-static void request(http *h, net_error *err) {
+// Connects, sends the request on h->conn and reads the response head into
+// buf (HTTP_HEAD_MAX): *len bytes, the head is the first *used.
+static bool exchange(http *h, char *buf, size_t *len, size_t *used,
+                     http_head *hd, net_error *err) {
    net_conn *c = h->conn;
    int64_t deadline = net_now_ms() + h->connect_timeout_ms;
    if (!net_conn_dial(c, h->url.host, h->url.port, h->url.secure, deadline)) {
       net_error_set(err, net_conn_code(c), "%s", net_conn_error(c));
-      return;
+      return false;
    }
 
    char head[8192];
@@ -4048,54 +4241,183 @@ static void request(http *h, net_error *err) {
    if (n < 0) {
       net_error_set(err, NET_ERR_PROTOCOL,
                     "request headers too large or invalid");
-      return;
+      return false;
    }
    if (!net_conn_write_all(c, head, (size_t)n, idle_deadline(h)) ||
        (h->req_body_len &&
         !net_conn_write_all(c, h->req_body, h->req_body_len,
                             idle_deadline(h)))) {
       conn_error(h, "sending the request", err);
-      return;
+      return false;
    }
 
+   bool head_request = strcmp(h->method, "HEAD") == 0;
+   *len = 0;
+   for (;;) {
+      int ok = *len ? http_parse_head(buf, *len, head_request, hd, used,
+                                      err->message, sizeof(err->message))
+                    : 0;
+      if (ok < 0) {
+         err->code =
+             *len >= HTTP_HEAD_MAX ? NET_ERR_TOO_LARGE : NET_ERR_PROTOCOL;
+         return false;
+      }
+      if (ok > 0 && hd->status >= 100 && hd->status < 200) {
+         // An interim answer (100 Continue, 103 Early Hints): skip it.
+         memmove(buf, buf + *used, *len - *used);
+         *len -= *used;
+         continue;
+      }
+      if (ok > 0)
+         return true;
+      long r = net_conn_read_some(c, buf + *len, HTTP_HEAD_MAX - *len,
+                                  idle_deadline(h));
+      if (r == NET_CONN_EOF) {
+         net_error_set(err, NET_ERR_CLOSED,
+                       "connection closed before the response");
+         return false;
+      }
+      if (r < 0) {
+         conn_error(h, "waiting for the response", err);
+         return false;
+      }
+      *len += (size_t)r;
+   }
+}
+
+/* Redirects */
+
+static bool is_redirect(int status) {
+   return status == 301 || status == 302 || status == 303 || status == 307 ||
+          status == 308;
+}
+
+static bool header_named(const char *line, const char *const *names) {
+   const char *colon = strchr(line, ':');
+   if (!colon)
+      return false;
+   size_t n = (size_t)(colon - line);
+   for (int i = 0; names[i]; i++) {
+      if (strlen(names[i]) != n)
+         continue;
+      size_t k = 0;
+      while (k < n &&
+             tolower((unsigned char)line[k]) == (unsigned char)names[i][k])
+         k++;
+      if (k == n)
+         return true;
+   }
+   return false;
+}
+
+// Removes the request headers called any of names (lowercase).
+static void drop_headers(http *h, const char *const *names) {
+   if (!h->headers)
+      return;
+   size_t out = 0;
+   for (size_t i = 0; h->headers[i]; i++) {
+      if (header_named(h->headers[i], names))
+         free(h->headers[i]);
+      else
+         h->headers[out++] = h->headers[i];
+   }
+   h->headers[out] = NULL;
+}
+
+// A new connection for the next request; the old one is freed. False if
+// http_free came first.
+static bool reconnect(http *h, net_error *err) {
+   net_conn *fresh = net_conn_new();
+   if (!fresh) {
+      net_error_set(err, NET_ERR_NOMEM, "out of memory");
+      return false;
+   }
+   net_mutex_lock(&h->lock);
+   net_conn *old = h->conn;
+   bool aborted = h->aborted;
+   if (!aborted)
+      h->conn = fresh;
+   net_mutex_unlock(&h->lock);
+   if (aborted) {
+      net_conn_free(fresh);
+      net_error_set(err, NET_ERR_CANCELLED, "cancelled");
+      return false;
+   }
+   net_conn_free(old);
+   return true;
+}
+
+// Points h at the redirect's target, as fetch does: 303 (and 301 / 302 from
+// a POST) become GET without a body, credentials don't go to another
+// origin, and https never goes to http.
+static bool follow(http *h, const http_head *hd, const char *loc,
+                   size_t loc_len, net_error *err) {
+   net_url next;
+   if (net_url_resolve(&h->url, loc, loc_len, &next) != 0) {
+      net_error_set(err, NET_ERR_PROTOCOL, "bad redirect Location: %.*s",
+                    (int)(loc_len > 200 ? 200 : loc_len), loc);
+      return false;
+   }
+   if (h->url.secure && !next.secure) {
+      net_error_set(err, NET_ERR_PROTOCOL,
+                    "redirect from https to http refused");
+      return false;
+   }
+   bool to_get =
+       (hd->status == 303 && strcmp(h->method, "HEAD") != 0) ||
+       ((hd->status == 301 || hd->status == 302) &&
+        strcmp(h->method, "POST") == 0);
+   if (to_get) {
+      static const char *const body_headers[] = {
+          "content-type", "content-encoding", "content-language",
+          "content-location", NULL};
+      snprintf(h->method, sizeof(h->method), "GET");
+      free(h->req_body);
+      h->req_body = NULL;
+      h->req_body_len = 0;
+      h->has_body = false;
+      drop_headers(h, body_headers);
+   }
+   if (!net_url_same_origin(&h->url, &next)) {
+      static const char *const credentials[] = {
+          "authorization", "cookie", "proxy-authorization", NULL};
+      drop_headers(h, credentials);
+   }
+   h->url = next;
+   return reconnect(h, err);
+}
+
+/* The request */
+
+static void request(http *h, net_error *err) {
    char *buf = malloc(HTTP_HEAD_MAX);
    if (!buf) {
       net_error_set(err, NET_ERR_NOMEM, "out of memory");
       return;
    }
-   bool head_request = strcmp(h->method, "HEAD") == 0;
    size_t len = 0, used = 0;
    http_head hd;
-   for (;;) {
-      int ok = len ? http_parse_head(buf, len, head_request, &hd, &used,
-                                     err->message, sizeof(err->message))
-                   : 0;
-      if (ok < 0) {
-         err->code = len >= HTTP_HEAD_MAX ? NET_ERR_TOO_LARGE : NET_ERR_PROTOCOL;
+   for (int redirects = 0;; redirects++) {
+      if (!exchange(h, buf, &len, &used, &hd, err))
+         goto out;
+      size_t loc_len = 0;
+      const char *loc =
+          is_redirect(hd.status) && h->max_redirects >= 0
+              ? http_header_find(hd.headers, hd.headers_len, "location",
+                                 &loc_len)
+              : NULL;
+      if (!loc)
+         break; // the final answer
+      if (redirects == h->max_redirects) {
+         net_error_set(err, NET_ERR_PROTOCOL, "too many redirects (%d)",
+                       h->max_redirects);
          goto out;
       }
-      if (ok > 0 && hd.status >= 100 && hd.status < 200) {
-         // An interim answer (100 Continue, 103 Early Hints): skip it.
-         memmove(buf, buf + used, len - used);
-         len -= used;
-         continue;
-      }
-      if (ok > 0)
-         break;
-      long r = net_conn_read_some(c, buf + len, HTTP_HEAD_MAX - len,
-                                  idle_deadline(h));
-      if (r == NET_CONN_EOF) {
-         net_error_set(err, NET_ERR_CLOSED,
-                       "connection closed before the response");
+      if (!follow(h, &hd, loc, loc_len, err))
          goto out;
-      }
-      if (r < 0) {
-         conn_error(h, "waiting for the response", err);
-         goto out;
-      }
-      len += (size_t)r;
    }
 
+   net_conn *c = h->conn;
    if (!keep_head(h, buf, used, &hd, err))
       goto out;
    emit_response(h);
@@ -4193,6 +4515,9 @@ http *http_start(const http_desc *desc, const http_request *req) {
                                ? o.connect_timeout_ms
                                : DEFAULT_CONNECT_TIMEOUT_MS;
    h->max_body = o.max_body_size ? o.max_body_size : DEFAULT_MAX_BODY_SIZE;
+   h->max_redirects = o.max_redirects == 0  ? DEFAULT_MAX_REDIRECTS
+                      : o.max_redirects < 0 ? -1
+                                            : o.max_redirects;
    h->idle_timeout_ms = o.idle_timeout_ms == 0  ? DEFAULT_IDLE_TIMEOUT_MS
                         : o.idle_timeout_ms < 0 ? 0
                                                 : o.idle_timeout_ms;

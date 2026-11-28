@@ -150,6 +150,11 @@ static void on_data(http *h, const char *data, size_t len, void *ud) {
 ```
 
 - `method` defaults to GET, or POST when `body` is set.
+- Redirects are followed like `fetch` (up to `max_redirects`, default 5;
+  `-1` turns it off): 303, and 301/302 after a POST, become a GET without the
+  body; `Authorization` / `Cookie` are not sent to another origin; https to
+  http fails. Only the final response reaches the callbacks, and `res->url`
+  says where it came from.
 - A buffered body over `max_body_size` (default 64 MiB) fails with
   `NET_ERR_TOO_LARGE`; it is never truncated.
 - `on_response` runs once the head arrives. `on_done`'s `res` is NULL only

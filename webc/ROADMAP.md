@@ -219,10 +219,11 @@ webc should too, without a blocking call.
 
 ## 2. HTTP features
 
-- [ ] **Redirects**, on by default like `fetch`: 301/302/303/307/308 with
-      `max_redirects` (default 5, 0 = off); 303 (and 301/302 from POST)
-      become GET; drop `Authorization` / `Cookie` cross-origin; https → http
-      refused.
+- [x] **Redirects**, on by default like `fetch`: 301/302/303/307/308 with
+      `max_redirects` (default 5, -1 = off, since 0 is "default" in every
+      desc); 303 (and 301/302 from POST) become GET; drop `Authorization` /
+      `Cookie` cross-origin; https → http refused. `res->url` is the final
+      URL; Location is resolved by `net_url_resolve` (RFC 3986).
 - [ ] **Total request timeout** (`timeout_ms`, 0 = none) alongside connect
       and idle.
 - [ ] **Per-host concurrency limit** (default 6, like browsers): further
@@ -322,8 +323,8 @@ HTTP vs `fetch`:
 | `AbortController` | `http_free` | ✓ |
 | `response.body` stream | `on_data` | ✓ (see the streaming caveat below) |
 | `response.text()` / `.json()` | no `on_data`: `res->body` in `on_done` | ✓ (`.json()` via `webc_json.h`) |
-| follows redirects by default | doesn't | section 2; today the same code works on the web and fails natively on a 301 |
-| `status`, `statusText`, `headers.get()` | `status`, `reason`, `http_header()` | ✓ (final `url` missing) |
+| follows redirects by default | same (`max_redirects`) | ✓ |
+| `status`, `statusText`, `url`, `headers.get()` | `status`, `reason`, `url`, `http_header()` | ✓ |
 | no timeout by default | connect / idle timeouts | native extra |
 | forbidden headers (`Host`, `Cookie`, `User-Agent`, ...), CORS | anything goes, no CORS | native only |
 
@@ -377,8 +378,8 @@ backend, provided streaming works (below).
         reader calling back into C for `on_response` / `on_data` /
         `on_done`, with an `AbortController` for `http_free`. **Prototype
         this first**; SSE and LLM token streams depend on it.
-      - Redirects: the browser follows them; native must too (section 2) for
-        the same behaviour.
+      - Redirects: the browser follows them, as native does (section 2);
+        `max_redirects = -1` maps to `redirect: "manual"`.
       - Forbidden headers silently dropped by the browser; document.
 - [ ] Build the browser variant in `make test` when `emcc` is available: at
       least compile `webc.h` for wasm, and a websocket echo test under node
@@ -422,7 +423,7 @@ Browser parity first: the items that make native behave like `fetch` /
 1. CUI `cui_app_wake` (upstream: CUI is vendored in `base_cui/deps/CUI`)
 2. ~~Error codes and the single terminal callback (http + websocket)~~ done
 3. ~~Buffered responses~~ done
-4. Redirects
+4. ~~Redirects~~ done
 5. Negotiated subprotocol on open, `websocket_buffered_amount`
 6. Browser WebSocket backend; port wobble (native and web) to `websocket_*`
 7. Prototype browser HTTP streaming (`EM_JS` fetch shim), then the browser

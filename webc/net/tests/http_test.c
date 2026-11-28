@@ -110,12 +110,55 @@ static void respond(int fd, const char *path, const char *headers,
          big[i] = (char)('a' + i % 26);
       send_str(fd, big, BIG_SIZE);
       free(big);
+   } else if (strncmp(path, "/r/", 3) == 0) {
+      // Redirects. The port, for absolute Locations, from the Host header.
+      const char *host = find(headers, "\r\nHost: ");
+      const char *colon = host ? strchr(host + 8, ':') : NULL;
+      int p = colon ? atoi(colon + 1) : 0;
+      char loc[128];
+      int status = 302;
+      if (strcmp(path, "/r/301") == 0)
+         status = 301, snprintf(loc, sizeof(loc), "/length");
+      else if (strcmp(path, "/r/rel") == 0)
+         snprintf(loc, sizeof(loc), "../length#frag");
+      else if (strcmp(path, "/r/302") == 0)
+         snprintf(loc, sizeof(loc), "/echo");
+      else if (strcmp(path, "/r/303") == 0)
+         status = 303, snprintf(loc, sizeof(loc), "/echo");
+      else if (strcmp(path, "/r/307") == 0)
+         status = 307, snprintf(loc, sizeof(loc), "/echo");
+      else if (strcmp(path, "/r/308") == 0)
+         status = 308, snprintf(loc, sizeof(loc), "/echo");
+      else if (strcmp(path, "/r/loop") == 0)
+         snprintf(loc, sizeof(loc), "/r/loop");
+      else if (strcmp(path, "/r/same") == 0)
+         snprintf(loc, sizeof(loc), "http://127.0.0.1:%d/echo", p);
+      else if (strcmp(path, "/r/cross") == 0)
+         snprintf(loc, sizeof(loc), "http://localhost:%d/echo", p);
+      else if (strcmp(path, "/r/two") == 0)
+         snprintf(loc, sizeof(loc), "/r/301");
+      else
+         loc[0] = '\0'; // no Location: not followed
+      if (loc[0])
+         snprintf(buf, sizeof(buf),
+                  "HTTP/1.1 %d Moved\r\nLocation: %s\r\n"
+                  "Content-Length: 5\r\n\r\nmoved",
+                  status, loc);
+      else
+         snprintf(buf, sizeof(buf),
+                  "HTTP/1.1 302 Found\r\nContent-Length: 2\r\n\r\nhi");
+      SEND(fd, buf);
    } else if (strcmp(path, "/echo") == 0) {
       const char *x = find(headers, "\r\nX-Test: ");
+      char method[16] = "";
+      sscanf(headers, "%15s", method);
       snprintf(buf, sizeof(buf),
                "HTTP/1.1 201 Created\r\nContent-Length: %zu\r\n"
-               "X-Seen: %s\r\n\r\n",
-               body_len, x ? "yes" : "no");
+               "X-Seen: %s\r\nX-Method: %s\r\nX-Auth: %s\r\n"
+               "X-Type: %s\r\n\r\n",
+               body_len, x ? "yes" : "no", method,
+               find(headers, "\r\nAuthorization: ") ? "yes" : "no",
+               find(headers, "\r\nContent-Type: ") ? "yes" : "no");
       SEND(fd, buf);
       send_str(fd, body, body_len);
    } else if (strcmp(path, "/slow") == 0) {
@@ -211,7 +254,7 @@ typedef struct {
    char error[512];
    int error_code;
    int done_status; // from on_done's res, -1 when it was NULL
-   char reason[32], done_x_test[16];
+   char reason[32], done_x_test[16], url[160], method[8], auth[4], type[4];
    bool done_body_null;
    bool buffered; // no on_data
    bool free_on_data;
@@ -293,6 +336,13 @@ static void on_done(http *h, const http_response *res, const net_error *err,
       const char *v = http_header(res, "x-test", &len); // still valid here
       if (v)
          snprintf(r->done_x_test, sizeof(r->done_x_test), "%.*s", (int)len, v);
+      snprintf(r->url, sizeof(r->url), "%s", res->url);
+      if ((v = http_header(res, "x-method", &len)))
+         snprintf(r->method, sizeof(r->method), "%.*s", (int)len, v);
+      if ((v = http_header(res, "x-auth", &len)))
+         snprintf(r->auth, sizeof(r->auth), "%.*s", (int)len, v);
+      if ((v = http_header(res, "x-type", &len)))
+         snprintf(r->type, sizeof(r->type), "%.*s", (int)len, v);
    }
    if (res && res->body) {
       CHECK(!err && res->body[res->body_len] == '\0');
@@ -494,6 +544,90 @@ static void test_buffered(void) {
    result_free(&r);
 }
 
+// path, with a POST body and auth headers when post is set.
+static void redirect(const char *path, bool post, const http_desc *o,
+                     result *r) {
+   result_init(r);
+   const char *headers[] = {"Authorization: Bearer x",
+                            "Content-Type: text/plain", NULL};
+   http *h = send_req(path, r, o,
+                      &(http_request){
+                          .headers = headers,
+                          .body = post ? "data" : NULL,
+                          .body_len = post ? 4 : 0,
+                      });
+   CHECK(wait_for(r, false));
+   http_free(h);
+}
+
+static void test_redirects(void) {
+   char want[160];
+   result r;
+   redirect("/r/301", false, NULL, &r);
+   CHECK(r.status == 200 && r.responses == 1 && r.error[0] == '\0');
+   CHECK(r.body && strcmp(r.body, "hello world") == 0); // not "moved"
+   snprintf(want, sizeof(want), "http://127.0.0.1:%d/length", port);
+   CHECK(strcmp(r.url, want) == 0);
+   result_free(&r);
+
+   redirect("/r/rel", false, NULL, &r);
+   CHECK(r.status == 200 && r.body && strcmp(r.body, "hello world") == 0);
+   result_free(&r);
+
+   redirect("/r/two", false, NULL, &r);
+   CHECK(r.status == 200 && r.body && strcmp(r.body, "hello world") == 0);
+   result_free(&r);
+
+   // 302 and 303 after a POST: GET without the body or its headers.
+   const char *to_get[] = {"/r/302", "/r/303"};
+   for (int i = 0; i < 2; i++) {
+      redirect(to_get[i], true, NULL, &r);
+      CHECK(r.status == 201 && strcmp(r.method, "GET") == 0);
+      CHECK(r.body_len == 0 && strcmp(r.type, "no") == 0);
+      CHECK(strcmp(r.auth, "yes") == 0); // same origin
+      result_free(&r);
+   }
+
+   // 307 and 308 keep the method and body.
+   const char *keep[] = {"/r/307", "/r/308"};
+   for (int i = 0; i < 2; i++) {
+      redirect(keep[i], true, NULL, &r);
+      CHECK(r.status == 201 && strcmp(r.method, "POST") == 0);
+      CHECK(r.body && strcmp(r.body, "data") == 0 && strcmp(r.type, "yes") == 0);
+      result_free(&r);
+   }
+
+   redirect("/r/same", false, NULL, &r);
+   CHECK(r.status == 201 && strcmp(r.auth, "yes") == 0);
+   result_free(&r);
+
+   // Another origin (localhost, not 127.0.0.1): no credentials.
+   redirect("/r/cross", false, NULL, &r);
+   CHECK(r.status == 201 && strcmp(r.auth, "no") == 0);
+   snprintf(want, sizeof(want), "http://localhost:%d/echo", port);
+   CHECK(strcmp(r.url, want) == 0);
+   result_free(&r);
+
+   redirect("/r/loop", false, NULL, &r);
+   CHECK(r.responses == 0 && r.error_code == NET_ERR_PROTOCOL);
+   CHECK(strstr(r.error, "too many redirects") && r.done_status == -1);
+   result_free(&r);
+
+   redirect("/r/loop", false, &(http_desc){.max_redirects = 2}, &r);
+   CHECK(strstr(r.error, "too many redirects (2)"));
+   result_free(&r);
+
+   // Off, or no Location: the 3xx itself is the answer.
+   redirect("/r/301", false, &(http_desc){.max_redirects = -1}, &r);
+   CHECK(r.status == 301 && r.error[0] == '\0');
+   CHECK(r.body && strcmp(r.body, "moved") == 0);
+   result_free(&r);
+
+   redirect("/r/none", false, NULL, &r);
+   CHECK(r.status == 302 && r.body && strcmp(r.body, "hi") == 0);
+   result_free(&r);
+}
+
 static void test_sse_stream(void) {
    result r;
    result_init(&r);
@@ -593,6 +727,7 @@ int main(void) {
    test_simple();
    test_post_and_big();
    test_buffered();
+   test_redirects();
    test_sse_stream();
    test_errors();
    test_free_mid_stream();
