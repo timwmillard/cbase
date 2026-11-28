@@ -165,6 +165,9 @@ typedef struct {
    // connection opened or not: err is NULL after a clean close handshake (or
    // websocket_close before it opened), and says why otherwise; code is then
    // usually WEBSOCKET_CLOSE_ABNORMAL. A refused upgrade sets err->status.
+   // code and reason are the peer's close frame when one arrived (after
+   // websocket_close, its answer); websocket_close's own when none did (it
+   // never answered, or the connection hadn't opened).
    // All optional.
    //
    // on_open: protocol is the subprotocol the server chose from
@@ -176,6 +179,10 @@ typedef struct {
                       void *user_data);
    void (*on_close)(websocket *w, int code, const char *reason,
                     const net_error *err, void *user_data);
+   // Each pong received: the payload of the websocket_ping it answers
+   // (empty for the library's keep-alive pings). Never in the browser.
+   void (*on_pong)(websocket *w, const char *data, size_t len,
+                   void *user_data);
    void *user_data;
 } websocket_desc;
 
@@ -205,6 +212,11 @@ websocket *websocket_start(const websocket_desc *desc,
 // message would take websocket_buffered_amount() over max_send_buffer.
 bool websocket_send_text(websocket *w, const char *data, size_t len);
 bool websocket_send_binary(websocket *w, const void *data, size_t len);
+
+// Thread-safe. Sends a ping with up to 125 bytes of payload (e.g. a send
+// time, for the round trip); on_pong gets it back. False when not open, the
+// payload is too long, or in the browser (which has no ping API).
+bool websocket_ping(websocket *w, const void *data, size_t len);
 
 // Thread-safe. Bytes queued by websocket_send_* (with frame headers) that
 // have not been handed to the OS yet, like the browser's bufferedAmount.

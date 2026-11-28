@@ -280,8 +280,13 @@ A `.tls` sub-struct shared by `http_desc` and `websocket_desc`:
       `max_send_buffer` above which `websocket_send_*` returns false. The outgoing
       queue is unbounded today. (0 = no limit, the default. The amount
       includes frame headers and pings/pongs queued by the library.)
-- [ ] `websocket_ping()` and `on_pong` (RTT for games).
-- [ ] Distinguish the close code/reason we sent from the one received.
+- [x] `websocket_ping()` and `on_pong` (RTT for games). (Not in the
+      browser: `websocket_ping` returns false there.)
+- [x] Distinguish the close code/reason we sent from the one received.
+      Decided without a new parameter, and documented on `on_close`: it
+      reports the peer's close frame whenever one arrived (after
+      `websocket_close`, the peer's answer), and our own code only when
+      none did. The app knows what it sent.
 
 ## 5. SSE features
 

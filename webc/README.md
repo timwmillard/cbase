@@ -253,6 +253,9 @@ websocket_close(w, WEBSOCKET_CLOSE_NORMAL, "bye");
 - `on_open` gets the subprotocol the server chose (`""` for none; one it
   wasn't offered fails the connection) and the handshake response for
   `http_header()`. A refused upgrade fails with `err->status` set (e.g. 403).
+- `websocket_ping(w, data, len)` sends a ping (up to 125 bytes, e.g. a
+  timestamp) and `on_pong` gets the payload back, for round-trip times. Not
+  in the browser, which has no ping API.
 - `websocket_buffered_amount()` is the bytes still queued, like the
   browser's `bufferedAmount`; with `max_send_buffer` set, `websocket_send_*`
   returns false rather than queue past it.

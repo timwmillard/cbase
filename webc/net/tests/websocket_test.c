@@ -374,7 +374,8 @@ typedef struct {
    bool free_on_close, free_on_message;
    int close_code, messages, errors, error_code, error_status,
        callbacks_after_close;
-   char protocol[32], x_server[16];
+   char protocol[32], x_server[16], pong[32];
+   int pongs;
    int open_status;
    char reason[128], error[256];
    uint8_t *msg;
@@ -445,6 +446,16 @@ static void on_close(websocket *w, int code, const char *reason,
       websocket_free(w);
 }
 
+static void on_pong(websocket *w, const char *data, size_t len, void *user) {
+   (void)w;
+   client *c = user;
+   pthread_mutex_lock(&c->m);
+   c->pongs++;
+   snprintf(c->pong, sizeof(c->pong), "%.*s", (int)len, data);
+   pthread_cond_broadcast(&c->c);
+   pthread_mutex_unlock(&c->m);
+}
+
 static websocket_desc client_desc(client *c) {
    memset(c, 0, sizeof(*c));
    pthread_mutex_init(&c->m, NULL);
@@ -453,6 +464,7 @@ static websocket_desc client_desc(client *c) {
        .on_open = on_open,
        .on_message = on_message,
        .on_close = on_close,
+       .on_pong = on_pong,
        .user_data = c,
    };
 }
@@ -814,6 +826,29 @@ static void test_server_ping(void) {
    client_free(&c);
 }
 
+static void test_client_ping(void) {
+   client c;
+   websocket_desc d = client_desc(&c);
+   d.ping_interval_ms = -1; // only our pings
+   websocket *w = open_to(d, "/echo");
+   CHECK(!websocket_ping(w, "early", 5) || c.opened); // false before open
+   WAIT(&c, c.opened);
+   CHECK(websocket_ping(w, "t-1", 3));
+   WAIT(&c, c.pongs == 1);
+   CHECK(strcmp(c.pong, "t-1") == 0);
+   CHECK(websocket_ping(w, NULL, 0));
+   WAIT(&c, c.pongs == 2);
+   CHECK(c.pong[0] == '\0');
+   char big[126] = {0};
+   CHECK(!websocket_ping(w, big, sizeof(big))); // over a control frame's 125
+   CHECK(websocket_ping(w, big, 125));
+   websocket_close(w, WEBSOCKET_CLOSE_NORMAL, NULL);
+   CHECK(!websocket_ping(w, "late", 4));
+   WAIT(&c, c.closed);
+   websocket_free(w);
+   client_free(&c);
+}
+
 static void test_fragments(void) {
    client c;
    websocket *w = open_to(client_desc(&c), "/echo");
@@ -991,6 +1026,7 @@ int main(int argc, char **argv) {
        {"echo", test_echo},
        {"headers_and_protocols", test_headers_and_protocols},
        {"backpressure", test_backpressure},
+       {"client_ping", test_client_ping},
        {"server_close", test_server_close},
        {"server_drops", test_server_drops},
        {"refused", test_refused},

@@ -183,6 +183,11 @@ websocket *websocket_start(const websocket_desc *desc,
    return w;
 }
 
+bool websocket_ping(websocket *w, const void *data, size_t len) {
+   (void)w, (void)data, (void)len;
+   return false; // the browser's WebSocket has no ping
+}
+
 size_t websocket_buffered_amount(websocket *w) {
    size_t n = 0;
    emscripten_websocket_get_buffered_amount(w->ws, &n);

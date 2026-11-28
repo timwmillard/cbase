@@ -209,6 +209,9 @@ typedef struct {
    // connection opened or not: err is NULL after a clean close handshake (or
    // websocket_close before it opened), and says why otherwise; code is then
    // usually WEBSOCKET_CLOSE_ABNORMAL. A refused upgrade sets err->status.
+   // code and reason are the peer's close frame when one arrived (after
+   // websocket_close, its answer); websocket_close's own when none did (it
+   // never answered, or the connection hadn't opened).
    // All optional.
    //
    // on_open: protocol is the subprotocol the server chose from
@@ -220,6 +223,10 @@ typedef struct {
                       void *user_data);
    void (*on_close)(websocket *w, int code, const char *reason,
                     const net_error *err, void *user_data);
+   // Each pong received: the payload of the websocket_ping it answers
+   // (empty for the library's keep-alive pings). Never in the browser.
+   void (*on_pong)(websocket *w, const char *data, size_t len,
+                   void *user_data);
    void *user_data;
 } websocket_desc;
 
@@ -249,6 +256,11 @@ websocket *websocket_start(const websocket_desc *desc,
 // message would take websocket_buffered_amount() over max_send_buffer.
 bool websocket_send_text(websocket *w, const char *data, size_t len);
 bool websocket_send_binary(websocket *w, const void *data, size_t len);
+
+// Thread-safe. Sends a ping with up to 125 bytes of payload (e.g. a send
+// time, for the round trip); on_pong gets it back. False when not open, the
+// payload is too long, or in the browser (which has no ping API).
+bool websocket_ping(websocket *w, const void *data, size_t len);
 
 // Thread-safe. Bytes queued by websocket_send_* (with frame headers) that
 // have not been handed to the OS yet, like the browser's bufferedAmount.
@@ -3781,6 +3793,8 @@ struct websocket {
                       void *user_data);
    void (*on_close)(websocket *w, int code, const char *reason,
                     const net_error *err, void *user_data);
+   void (*on_pong)(websocket *w, const char *data, size_t len,
+                   void *user_data);
    void *user_data;
    net_url url;
    char **headers, **protocols;
@@ -3847,6 +3861,13 @@ static void emit_message(websocket *w, const uint8_t *data, size_t len,
    if (!w->freed && w->on_message)
       w->on_message(w, len ? (const char *)data : "", len, binary,
                     w->user_data);
+   net_mutex_unlock(&w->cb_lock);
+}
+
+static void emit_pong(websocket *w, const uint8_t *data, size_t len) {
+   net_mutex_lock(&w->cb_lock);
+   if (!w->freed && w->on_pong)
+      w->on_pong(w, len ? (const char *)data : "", len, w->user_data);
    net_mutex_unlock(&w->cb_lock);
 }
 
@@ -4115,6 +4136,8 @@ static void run_open(websocket *w, int *code, char *reason, net_error *err) {
                queue_control(w, WEBSOCKET_OP_PONG, ev.data, ev.len);
                break;
             case WEBSOCKET_EV_PONG:
+               if (!sent_close)
+                  emit_pong(w, ev.data, ev.len);
                break;
             case WEBSOCKET_EV_CLOSE:
                got_close = true;
@@ -4267,6 +4290,7 @@ websocket *websocket_start(const websocket_desc *desc,
    }
    w->on_open = o.on_open;
    w->on_message = o.on_message;
+   w->on_pong = o.on_pong;
    w->on_close = o.on_close;
    w->user_data = o.user_data;
    w->max_send = o.max_send_buffer;
@@ -4309,6 +4333,18 @@ static bool send_message(websocket *w, int op, const void *data, size_t len) {
    bool room = !w->max_send || (len <= w->max_send &&
                                 w->buffered <= w->max_send - len);
    bool ok = w->open && !w->closing && room && queue_frame(w, op, data, len);
+   if (ok)
+      wake(w);
+   net_mutex_unlock(&w->lock);
+   return ok;
+}
+
+bool websocket_ping(websocket *w, const void *data, size_t len) {
+   if (len > 125)
+      return false; // a control frame's limit
+   net_mutex_lock(&w->lock);
+   bool ok = w->open && !w->closing &&
+             queue_frame(w, WEBSOCKET_OP_PING, data, len);
    if (ok)
       wake(w);
    net_mutex_unlock(&w->lock);
@@ -4551,6 +4587,11 @@ websocket *websocket_start(const websocket_desc *desc,
    emscripten_websocket_set_onerror_callback(w->ws, w, on_error);
    emscripten_websocket_set_onclose_callback(w->ws, w, on_close);
    return w;
+}
+
+bool websocket_ping(websocket *w, const void *data, size_t len) {
+   (void)w, (void)data, (void)len;
+   return false; // the browser's WebSocket has no ping
 }
 
 size_t websocket_buffered_amount(websocket *w) {

@@ -32,6 +32,8 @@ struct websocket {
                       void *user_data);
    void (*on_close)(websocket *w, int code, const char *reason,
                     const net_error *err, void *user_data);
+   void (*on_pong)(websocket *w, const char *data, size_t len,
+                   void *user_data);
    void *user_data;
    net_url url;
    char **headers, **protocols;
@@ -98,6 +100,13 @@ static void emit_message(websocket *w, const uint8_t *data, size_t len,
    if (!w->freed && w->on_message)
       w->on_message(w, len ? (const char *)data : "", len, binary,
                     w->user_data);
+   net_mutex_unlock(&w->cb_lock);
+}
+
+static void emit_pong(websocket *w, const uint8_t *data, size_t len) {
+   net_mutex_lock(&w->cb_lock);
+   if (!w->freed && w->on_pong)
+      w->on_pong(w, len ? (const char *)data : "", len, w->user_data);
    net_mutex_unlock(&w->cb_lock);
 }
 
@@ -366,6 +375,8 @@ static void run_open(websocket *w, int *code, char *reason, net_error *err) {
                queue_control(w, WEBSOCKET_OP_PONG, ev.data, ev.len);
                break;
             case WEBSOCKET_EV_PONG:
+               if (!sent_close)
+                  emit_pong(w, ev.data, ev.len);
                break;
             case WEBSOCKET_EV_CLOSE:
                got_close = true;
@@ -518,6 +529,7 @@ websocket *websocket_start(const websocket_desc *desc,
    }
    w->on_open = o.on_open;
    w->on_message = o.on_message;
+   w->on_pong = o.on_pong;
    w->on_close = o.on_close;
    w->user_data = o.user_data;
    w->max_send = o.max_send_buffer;
@@ -560,6 +572,18 @@ static bool send_message(websocket *w, int op, const void *data, size_t len) {
    bool room = !w->max_send || (len <= w->max_send &&
                                 w->buffered <= w->max_send - len);
    bool ok = w->open && !w->closing && room && queue_frame(w, op, data, len);
+   if (ok)
+      wake(w);
+   net_mutex_unlock(&w->lock);
+   return ok;
+}
+
+bool websocket_ping(websocket *w, const void *data, size_t len) {
+   if (len > 125)
+      return false; // a control frame's limit
+   net_mutex_lock(&w->lock);
+   bool ok = w->open && !w->closing &&
+             queue_frame(w, WEBSOCKET_OP_PING, data, len);
    if (ok)
       wake(w);
    net_mutex_unlock(&w->lock);

@@ -44,6 +44,7 @@ static void echo_open(websocket *w, const char *protocol,
    CHECK(strcmp(protocol, "v2") == 0);
    CHECK(res->status == 101 && res->headers_len == 0);
    CHECK(websocket_buffered_amount(w) == 0);
+   CHECK(!websocket_ping(w, "x", 1)); // no ping API in the browser
    CHECK(websocket_send_text(w, "hello", 5));
    CHECK(websocket_send_binary(w, "\0\1\2", 3));
 }
