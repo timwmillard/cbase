@@ -107,9 +107,11 @@ Instead:
 - [x] `net/tests/webc_test.c`: builds against the generated `webc.h` (both
       backends on macOS) to catch amalgamation breakage.
 - [x] `make test` / `tsan` / `asan` in `webc/` run everything.
-- [ ] Import the rest from `~/dev/x/chat` if still useful: `http_check.c`,
+- [x] Import the rest from `~/dev/x/chat` if still useful: `http_check.c`,
       `ws_check.c` (live-network checks); fold `HTTP_H.md` / `WS_H.md` into
-      `README.md` (see section 6).
+      `README.md` (see section 6). (Ported to the current API in
+      `net/tests/`; `make -C net/tests check-live` runs them against real
+      servers, and they pass on macOS.)
 - [x] Hook `make -C webc check-h test` into the repo's top-level build/CI.
       (`make test` at the top runs `lib` and webc's tests; there is no CI
       config in the repo yet.)
@@ -313,8 +315,9 @@ A `.tls` sub-struct shared by `http_desc` and `websocket_desc`:
       default (one thread per request). 256 KiB (`NET_THREAD_STACK`);
       the tests, TLS included, pass under ASan and TSan with it.
 - [ ] Optional logging hook for connection and TLS diagnostics.
-- [ ] Merge `HTTP_H.md` / `WS_H.md` into this directory's README once the
-      interface settles.
+- [x] Merge `HTTP_H.md` / `WS_H.md` into this directory's README once the
+      interface settles. (What still holds: the libssl table, the design
+      decisions and where it has run. The rest was the old API and plan.)
 
 ## 7. Browser (Emscripten)
 

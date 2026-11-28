@@ -92,6 +92,40 @@ below) and the same code works on both. The browser owns the connection:
 `webc_mailbox.h` needs `-lpthread` outside Apple and Windows; `webc_json.h`
 needs `-lm` where libm is separate.
 
+### libssl on Unix
+
+| System | Ships | File tried |
+| ------ | ----- | ---------- |
+| Linux (current distros) | OpenSSL 3 | `libssl.so.3` |
+| FreeBSD 14 | OpenSSL 3 (base) | `libssl.so.30` |
+| Linux (older) | OpenSSL 1.1 | `libssl.so.1.1`, `libssl.so.111` |
+| OpenBSD, DragonFly | LibreSSL (base) | `libssl.so` |
+| NetBSD, illumos | OpenSSL (base) | `libssl.so` |
+
+The ~30 `SSL_*` / `X509_*` functions used are declared in the core and
+resolved with `dlsym`, so no OpenSSL headers are needed: only functions
+common to OpenSSL 1.1, 3 and LibreSSL, TLS 1.2 minimum, and libssl is loaded
+only for `https://` and `wss://`. Known CA bundle paths are loaded as well,
+for systems whose OpenSSL has another default directory.
+
+### Design decisions
+
+| Question | Decision |
+| -------- | -------- |
+| Native WebSocket APIs (`nw_ws`, `WinHttpWebSocket`) | Not used. One WebSocket implementation over the core behaves the same everywhere (pings, close codes, limits) and is tested once. |
+| Windows TLS | SChannel through SSPI: WinHTTP gives HTTP, but no byte stream for WebSocket framing. Windows 8+; protocol versions follow the system's policy. |
+| HTTP version | HTTP/1.1 with keep-alive and a per-host limit of 6. No HTTP/2: a UI client's requests don't need multiplexing to be fast. |
+| Compression | Not requested (`Accept-Encoding` is never sent), so bodies are identity and no zlib is needed. |
+| Proxies | None yet. Network.framework applies the system proxy; elsewhere `CONNECT` would go in the core, if a user needs it. |
+
+### Where it has run
+
+macOS (both backends, against local servers and real ones: `make -C
+net/tests check-live` runs HTTPS, a redirect, WSS and the badssl.com hosts,
+which must be refused) and the browser build under node. The Linux, BSD and
+Windows backends compile (Windows with MinGW-w64) but have not been run
+there yet; the libssl file names above are from documentation.
+
 ## Conventions
 
 Every object is configured sokol-style: fill a `*_desc` struct with
@@ -369,7 +403,9 @@ net/                the sources of webc.h:
   event_source.c               Server-Sent Events parser (no I/O)
   webc.manifest       singleh manifest: these files -> ../webc.h
   webc_preamble.h     the generated header's top comment and feature macros
-  tests/              protocol, http and websocket tests; webc.h smoke test
+  tests/              protocol, http and websocket tests; webc.h smoke test;
+                      tls/ and web/ (see Tests); http_check / ws_check
+                      for real servers by hand
 ```
 
 In `net/`, only `net.h` is public. The core (`net_conn.h`) is a

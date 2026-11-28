@@ -55,7 +55,8 @@
  *
  * The clients are built on the net core (net_conn.h): Network.framework on
  * Apple, POSIX sockets + the system libssl loaded at runtime on other Unix,
- * Winsock + SChannel on Windows. See HTTP_H.md and WEBSOCKET_H.md.
+ * Winsock + SChannel on Windows; in the browser, on its WebSocket and fetch.
+ * See README.md.
  *
  * Each object is configured sokol-style: fill a *_desc struct with
  * designated initialisers and pass it to the constructor. Zero fields take

@@ -84,5 +84,25 @@ native-test: $(PROGS) $(TLS_PROGS)
 	   sh tls/run.sh $(BUILD) $(TLS_PROGS); \
 	 else echo "== tls tests skipped: no openssl or python3"; fi
 
+# By hand, against real servers (needs the internet): a few HTTPS and WSS
+# checks that must pass, and badssl.com hosts that must be refused.
+CHECKS = $(BUILD)/http_check $(BUILD)/ws_check
+$(BUILD)/%_check: %_check.c $(NET_DEP)
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(SAN) $< $(NET_SRC) -o $@ $(NATIVE_LIBS)
+
+check-live: $(CHECKS)
+	./$(BUILD)/http_check https://example.com/ > /dev/null
+	./$(BUILD)/http_check -X POST -H "Content-Type: application/json" \
+	   -d '{"a":1}' https://httpbin.org/post > /dev/null
+	./$(BUILD)/http_check http://github.com/ > /dev/null # redirects to https
+	./$(BUILD)/ws_check wss://echo.websocket.org/
+	@for h in expired wrong.host self-signed untrusted-root; do \
+	   if ./$(BUILD)/http_check https://$$h.badssl.com/ >/dev/null 2>&1; then \
+	      echo "$$h.badssl.com was accepted"; exit 1; \
+	   else echo "$$h.badssl.com refused: ok"; fi; done
+
+.PHONY: check-live
+
 clean:
 	rm -rf build build-tsan build-asan
