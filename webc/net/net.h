@@ -47,6 +47,20 @@ typedef struct {
    char message[256]; // the detail, e.g. "connect to example.com:443: ..."
 } net_error;
 
+/* TLS ------------------------------------------------------------------- */
+
+// For https:// and wss://, in http_desc.tls and websocket_desc.tls. Zero
+// is the default: the system's trusted certificates only. Ignored in the
+// browser, which owns TLS.
+typedef struct {
+   // Accept any certificate: self-signed, expired, another host's. Only for
+   // local development; it removes TLS's protection against impostors.
+   bool insecure_skip_verify;
+   // Certificates to trust as well as the system's (one or more in PEM,
+   // NUL-terminated), e.g. a development or company CA. Copied. NULL: none.
+   const char *ca_pem;
+} net_tls;
+
 /* HTTP ------------------------------------------------------------------ */
 
 typedef struct http http;
@@ -86,6 +100,7 @@ typedef struct {
    // Authorization and Cookie are not sent to another origin; https -> http
    // fails. Only the final response reaches the callbacks.
    int max_redirects; // 0 = default (5), -1 = don't follow
+   net_tls tls;
 
    // Run on a network thread: on_response once the head arrives, on_data for
    // each piece of the body, and on_done exactly once, last. A non-2xx status
@@ -142,6 +157,7 @@ typedef struct {
    // websocket_send_* fails while websocket_buffered_amount() would go over
    // this. 0 = no limit.
    size_t max_send_buffer;
+   net_tls tls;
 
    // Run on a network thread. on_close runs exactly once, last, whether the
    // connection opened or not: err is NULL after a clean close handshake (or

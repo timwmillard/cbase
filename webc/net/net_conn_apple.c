@@ -9,6 +9,7 @@
  */
 
 #include <Network/Network.h>
+#include <Security/Security.h>
 #include <dispatch/dispatch.h>
 #include <errno.h>
 #include <pthread.h>
@@ -38,6 +39,7 @@ struct net_conn {
    uint8_t *in;
    size_t in_len, in_pos, in_cap;
    size_t send_bytes;
+   CFArrayRef anchors; // extra trusted certificates (net_tls.ca_pem)
 
    int code;
    char error[256];
@@ -177,8 +179,34 @@ static void on_state(net_conn *c, nw_connection_state_t state,
    pthread_mutex_unlock(&c->lock);
 }
 
+// The certificates in pem as a CFArray of SecCertificate, or NULL if none
+// parse.
+static CFArrayRef pem_certificates(const char *pem) {
+   CFMutableArrayRef certs =
+       CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+   unsigned char *der;
+   size_t len;
+   while (certs && net_pem_next(&pem, &der, &len)) {
+      CFDataRef data = CFDataCreate(NULL, der, (CFIndex)len);
+      free(der);
+      SecCertificateRef cert =
+          data ? SecCertificateCreateWithData(NULL, data) : NULL;
+      if (data)
+         CFRelease(data);
+      if (cert) {
+         CFArrayAppendValue(certs, cert);
+         CFRelease(cert);
+      }
+   }
+   if (certs && CFArrayGetCount(certs) == 0) {
+      CFRelease(certs);
+      certs = NULL;
+   }
+   return certs;
+}
+
 bool net_conn_dial(net_conn *c, const char *host, int port, bool tls,
-                   int64_t deadline) {
+                   const net_tls *opts, int64_t deadline) {
    char port_str[8];
    snprintf(port_str, sizeof(port_str), "%d", port);
    nw_endpoint_t endpoint = nw_endpoint_create_host(host, port_str);
@@ -187,6 +215,19 @@ bool net_conn_dial(net_conn *c, const char *host, int port, bool tls,
       return false;
    }
 
+   bool skip_verify = tls && opts && opts->insecure_skip_verify;
+   if (tls && !skip_verify && opts && opts->ca_pem) {
+      c->anchors = pem_certificates(opts->ca_pem);
+      if (!c->anchors) {
+         nw_release(endpoint);
+         NET_CONN_FAIL(c, NET_ERR_CERT, "TLS: no certificate in ca_pem");
+         return false;
+      }
+   }
+   CFArrayRef anchors = c->anchors;
+   c->queue = dispatch_queue_create("net", DISPATCH_QUEUE_SERIAL);
+   dispatch_queue_t queue = c->queue;
+
    nw_parameters_configure_protocol_block_t configure_tls =
        NW_PARAMETERS_DISABLE_PROTOCOL;
    if (tls) {
@@ -194,6 +235,27 @@ bool net_conn_dial(net_conn *c, const char *host, int port, bool tls,
         sec_protocol_options_t sec = nw_tls_copy_sec_protocol_options(options);
         sec_protocol_options_set_min_tls_protocol_version(
             sec, tls_protocol_version_TLSv12);
+        if (skip_verify || anchors) {
+           sec_protocol_options_set_verify_block(
+               sec,
+               ^(sec_protocol_metadata_t metadata, sec_trust_t trust,
+                 sec_protocol_verify_complete_t complete) {
+                 (void)metadata;
+                 if (skip_verify) {
+                    complete(true);
+                    return;
+                 }
+                 // The system's roots and ours; the host name policy is
+                 // already on the trust.
+                 SecTrustRef t = sec_trust_copy_ref(trust);
+                 SecTrustSetAnchorCertificates(t, anchors);
+                 SecTrustSetAnchorCertificatesOnly(t, false);
+                 bool ok = SecTrustEvaluateWithError(t, NULL);
+                 CFRelease(t);
+                 complete(ok);
+               },
+               queue);
+        }
         sec_release(sec);
       };
    }
@@ -202,7 +264,6 @@ bool net_conn_dial(net_conn *c, const char *host, int port, bool tls,
          nw_tcp_options_set_no_delay(options, true);
        });
 
-   c->queue = dispatch_queue_create("net", DISPATCH_QUEUE_SERIAL);
    c->conn = nw_connection_create(endpoint, params);
    nw_release(endpoint);
    nw_release(params);
@@ -428,6 +489,8 @@ void net_conn_free(net_conn *c) {
       nw_release(c->conn);
       dispatch_release(c->queue);
    }
+   if (c->anchors)
+      CFRelease(c->anchors);
    pthread_mutex_destroy(&c->lock);
    pthread_cond_destroy(&c->cond);
    free(c->in);

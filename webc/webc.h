@@ -8,7 +8,7 @@
  *    #include "webc.h"
  *
  * Link with -framework Network -framework Security on Apple, ws2_32 secur32
- * bcrypt on Windows, -lwebsocket.js with Emscripten (the browser's WebSocket and
+ * crypt32 bcrypt on Windows, -lwebsocket.js with Emscripten (the browser's WebSocket and
  * fetch), and -ldl -lpthread elsewhere. Define NET_BACKEND_UNIX
  * with WEBC_IMPLEMENTATION to use the POSIX backend on Apple systems too.
  */
@@ -90,6 +90,20 @@ typedef struct {
    char message[256]; // the detail, e.g. "connect to example.com:443: ..."
 } net_error;
 
+/* TLS ------------------------------------------------------------------- */
+
+// For https:// and wss://, in http_desc.tls and websocket_desc.tls. Zero
+// is the default: the system's trusted certificates only. Ignored in the
+// browser, which owns TLS.
+typedef struct {
+   // Accept any certificate: self-signed, expired, another host's. Only for
+   // local development; it removes TLS's protection against impostors.
+   bool insecure_skip_verify;
+   // Certificates to trust as well as the system's (one or more in PEM,
+   // NUL-terminated), e.g. a development or company CA. Copied. NULL: none.
+   const char *ca_pem;
+} net_tls;
+
 /* HTTP ------------------------------------------------------------------ */
 
 typedef struct http http;
@@ -129,6 +143,7 @@ typedef struct {
    // Authorization and Cookie are not sent to another origin; https -> http
    // fails. Only the final response reaches the callbacks.
    int max_redirects; // 0 = default (5), -1 = don't follow
+   net_tls tls;
 
    // Run on a network thread: on_response once the head arrives, on_data for
    // each piece of the body, and on_done exactly once, last. A non-2xx status
@@ -185,6 +200,7 @@ typedef struct {
    // websocket_send_* fails while websocket_buffered_amount() would go over
    // this. 0 = no limit.
    size_t max_send_buffer;
+   net_tls tls;
 
    // Run on a network thread. on_close runs exactly once, last, whether the
    // connection opened or not: err is NULL after a clean close handshake (or
@@ -989,9 +1005,20 @@ enum { NET_READ = 1, NET_WRITE = 2, NET_WAKE = 4 };
 NET_INTERNAL net_conn *net_conn_new(void);
 
 // Resolves host and connects, then does the TLS handshake and verifies the
-// certificate against host when tls is set. False with net_conn_error set.
+// certificate against host when tls is set, with opts (may be NULL; must
+// outlive the connection). False with net_conn_error set.
 NET_INTERNAL bool net_conn_dial(net_conn *c, const char *host, int port,
-                                bool tls, int64_t deadline);
+                                bool tls, const net_tls *opts,
+                                int64_t deadline);
+
+// The backends that take certificates as DER (libssl reads PEM itself).
+#if (defined(__APPLE__) && !defined(NET_BACKEND_UNIX)) || defined(_WIN32)
+#define NET_CONN_DER_CERTS
+// The next certificate in a PEM text, as DER: *der (malloc'd, *len bytes)
+// and *pem moves past it. False when there are no more, or out of memory.
+NET_INTERNAL bool net_pem_next(const char **pem, unsigned char **der,
+                               size_t *len);
+#endif
 
 // > 0: bytes read. NET_CONN_AGAIN: nothing yet, wait for NET_READ. NET_CONN_EOF: the
 // peer closed the connection. NET_CONN_ERR: see net_conn_error.
@@ -1042,6 +1069,7 @@ NET_INTERNAL void net_conn_free(net_conn *c);
  */
 
 #include <Network/Network.h>
+#include <Security/Security.h>
 #include <dispatch/dispatch.h>
 #include <errno.h>
 #include <pthread.h>
@@ -1069,6 +1097,7 @@ struct net_conn {
    uint8_t *in;
    size_t in_len, in_pos, in_cap;
    size_t send_bytes;
+   CFArrayRef anchors; // extra trusted certificates (net_tls.ca_pem)
 
    int code;
    char error[256];
@@ -1208,8 +1237,34 @@ static void on_state(net_conn *c, nw_connection_state_t state,
    pthread_mutex_unlock(&c->lock);
 }
 
+// The certificates in pem as a CFArray of SecCertificate, or NULL if none
+// parse.
+static CFArrayRef pem_certificates(const char *pem) {
+   CFMutableArrayRef certs =
+       CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
+   unsigned char *der;
+   size_t len;
+   while (certs && net_pem_next(&pem, &der, &len)) {
+      CFDataRef data = CFDataCreate(NULL, der, (CFIndex)len);
+      free(der);
+      SecCertificateRef cert =
+          data ? SecCertificateCreateWithData(NULL, data) : NULL;
+      if (data)
+         CFRelease(data);
+      if (cert) {
+         CFArrayAppendValue(certs, cert);
+         CFRelease(cert);
+      }
+   }
+   if (certs && CFArrayGetCount(certs) == 0) {
+      CFRelease(certs);
+      certs = NULL;
+   }
+   return certs;
+}
+
 bool net_conn_dial(net_conn *c, const char *host, int port, bool tls,
-                   int64_t deadline) {
+                   const net_tls *opts, int64_t deadline) {
    char port_str[8];
    snprintf(port_str, sizeof(port_str), "%d", port);
    nw_endpoint_t endpoint = nw_endpoint_create_host(host, port_str);
@@ -1218,6 +1273,19 @@ bool net_conn_dial(net_conn *c, const char *host, int port, bool tls,
       return false;
    }
 
+   bool skip_verify = tls && opts && opts->insecure_skip_verify;
+   if (tls && !skip_verify && opts && opts->ca_pem) {
+      c->anchors = pem_certificates(opts->ca_pem);
+      if (!c->anchors) {
+         nw_release(endpoint);
+         NET_CONN_FAIL(c, NET_ERR_CERT, "TLS: no certificate in ca_pem");
+         return false;
+      }
+   }
+   CFArrayRef anchors = c->anchors;
+   c->queue = dispatch_queue_create("net", DISPATCH_QUEUE_SERIAL);
+   dispatch_queue_t queue = c->queue;
+
    nw_parameters_configure_protocol_block_t configure_tls =
        NW_PARAMETERS_DISABLE_PROTOCOL;
    if (tls) {
@@ -1225,6 +1293,27 @@ bool net_conn_dial(net_conn *c, const char *host, int port, bool tls,
         sec_protocol_options_t sec = nw_tls_copy_sec_protocol_options(options);
         sec_protocol_options_set_min_tls_protocol_version(
             sec, tls_protocol_version_TLSv12);
+        if (skip_verify || anchors) {
+           sec_protocol_options_set_verify_block(
+               sec,
+               ^(sec_protocol_metadata_t metadata, sec_trust_t trust,
+                 sec_protocol_verify_complete_t complete) {
+                 (void)metadata;
+                 if (skip_verify) {
+                    complete(true);
+                    return;
+                 }
+                 // The system's roots and ours; the host name policy is
+                 // already on the trust.
+                 SecTrustRef t = sec_trust_copy_ref(trust);
+                 SecTrustSetAnchorCertificates(t, anchors);
+                 SecTrustSetAnchorCertificatesOnly(t, false);
+                 bool ok = SecTrustEvaluateWithError(t, NULL);
+                 CFRelease(t);
+                 complete(ok);
+               },
+               queue);
+        }
         sec_release(sec);
       };
    }
@@ -1233,7 +1322,6 @@ bool net_conn_dial(net_conn *c, const char *host, int port, bool tls,
          nw_tcp_options_set_no_delay(options, true);
        });
 
-   c->queue = dispatch_queue_create("net", DISPATCH_QUEUE_SERIAL);
    c->conn = nw_connection_create(endpoint, params);
    nw_release(endpoint);
    nw_release(params);
@@ -1459,6 +1547,8 @@ void net_conn_free(net_conn *c) {
       nw_release(c->conn);
       dispatch_release(c->queue);
    }
+   if (c->anchors)
+      CFRelease(c->anchors);
    pthread_mutex_destroy(&c->lock);
    pthread_cond_destroy(&c->cond);
    free(c->in);
@@ -1482,6 +1572,7 @@ void net_conn_free(net_conn *c) {
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <wincrypt.h>
 #define SECURITY_WIN32
 #include <schannel.h>
 #include <security.h>
@@ -1870,14 +1961,109 @@ static bool send_out(net_conn *c, int64_t deadline) {
    return true;
 }
 
-static bool tls_start(net_conn *c, const char *host, int64_t deadline) {
+#if defined(_MSC_VER)
+#pragma comment(lib, "crypt32")
+#endif
+
+// Builds the chain for cert (with roots as the only trusted roots, or the
+// system's when NULL) and checks it for host. 0 or the CERT_E_* error.
+static DWORD chain_error(PCCERT_CONTEXT cert, HCERTSTORE roots,
+                         wchar_t *host) {
+   HCERTCHAINENGINE engine = NULL;
+   if (roots) {
+      CERT_CHAIN_ENGINE_CONFIG cfg = {0};
+      cfg.cbSize = sizeof(cfg);
+      cfg.hExclusiveRoot = roots; // Windows 8+
+      if (!CertCreateCertificateChainEngine(&cfg, &engine))
+         return GetLastError();
+   }
+   LPSTR usage[] = {(LPSTR)szOID_PKIX_KP_SERVER_AUTH};
+   CERT_CHAIN_PARA para = {0};
+   para.cbSize = sizeof(para);
+   para.RequestedUsage.dwType = USAGE_MATCH_TYPE_AND;
+   para.RequestedUsage.Usage.cUsageIdentifier = 1;
+   para.RequestedUsage.Usage.rgpszUsageIdentifier = usage;
+   PCCERT_CHAIN_CONTEXT chain = NULL;
+   DWORD err = 0;
+   if (!CertGetCertificateChain(engine, cert, NULL, cert->hCertStore, &para, 0,
+                                NULL, &chain)) {
+      err = GetLastError();
+   } else {
+      SSL_EXTRA_CERT_CHAIN_POLICY_PARA ssl = {0};
+      ssl.cbSize = sizeof(ssl);
+      ssl.dwAuthType = AUTHTYPE_SERVER;
+      ssl.pwszServerName = host;
+      CERT_CHAIN_POLICY_PARA policy = {0};
+      policy.cbSize = sizeof(policy);
+      policy.pvExtraPolicyPara = &ssl;
+      CERT_CHAIN_POLICY_STATUS status = {0};
+      status.cbSize = sizeof(status);
+      if (!CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_SSL, chain,
+                                            &policy, &status))
+         err = GetLastError();
+      else
+         err = status.dwError;
+      CertFreeCertificateChain(chain);
+   }
+   if (engine)
+      CertFreeCertificateChainEngine(engine);
+   return err;
+}
+
+// Manual validation (net_tls.ca_pem): the server's certificate against the
+// system's roots, or else against the certificates in pem.
+static bool verify_server(net_conn *c, const char *host, const char *pem) {
+   PCCERT_CONTEXT server = NULL;
+   SECURITY_STATUS st = QueryContextAttributesA(
+       &c->ctx, SECPKG_ATTR_REMOTE_CERT_CONTEXT, &server);
+   if (st != SEC_E_OK || !server) {
+      tls_error(c, st);
+      return false;
+   }
+   wchar_t whost[256];
+   if (!MultiByteToWideChar(CP_UTF8, 0, host, -1, whost, 256))
+      whost[0] = 0;
+   DWORD err = chain_error(server, NULL, whost);
+   if (err) {
+      HCERTSTORE roots =
+          CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, NULL);
+      int n = 0;
+      unsigned char *der;
+      size_t len;
+      while (roots && net_pem_next(&pem, &der, &len)) {
+         if (CertAddEncodedCertificateToStore(roots, X509_ASN_ENCODING, der,
+                                              (DWORD)len,
+                                              CERT_STORE_ADD_USE_EXISTING,
+                                              NULL))
+            n++;
+         free(der);
+      }
+      if (n)
+         err = chain_error(server, roots, whost);
+      if (roots)
+         CertCloseStore(roots, 0);
+   }
+   CertFreeCertificateContext(server);
+   if (err) {
+      win_error(c, NET_ERR_CERT, "TLS: certificate not accepted", err);
+      return false;
+   }
+   return true;
+}
+
+static bool tls_start(net_conn *c, const char *host, const net_tls *opts,
+                      int64_t deadline) {
    c->tls = true;
+   bool skip = opts && opts->insecure_skip_verify;
+   bool own_ca = !skip && opts && opts->ca_pem;
    SCHANNEL_CRED cred = {0};
    cred.dwVersion = SCHANNEL_CRED_VERSION;
    // Protocol versions follow the system's policy; validation is automatic,
-   // against the Windows certificate store and the host name.
-   cred.dwFlags = SCH_USE_STRONG_CRYPTO | SCH_CRED_AUTO_CRED_VALIDATION |
-                  SCH_CRED_NO_DEFAULT_CREDS;
+   // against the Windows certificate store and the host name, unless
+   // net_tls asks for something else (then it is ours, or none).
+   cred.dwFlags = SCH_USE_STRONG_CRYPTO | SCH_CRED_NO_DEFAULT_CREDS |
+                  (skip || own_ca ? SCH_CRED_MANUAL_CRED_VALIDATION
+                                  : SCH_CRED_AUTO_CRED_VALIDATION);
    SECURITY_STATUS st = AcquireCredentialsHandleA(
        NULL, (SEC_CHAR *)UNISP_NAME_A, SECPKG_CRED_OUTBOUND, NULL, &cred, NULL,
        NULL, &c->cred, NULL);
@@ -1923,6 +2109,8 @@ static bool tls_start(net_conn *c, const char *host, int64_t deadline) {
       }
    }
 
+   if (own_ca && !verify_server(c, host, opts->ca_pem))
+      return false;
    st = QueryContextAttributesA(&c->ctx, SECPKG_ATTR_STREAM_SIZES, &c->sizes);
    if (st != SEC_E_OK) {
       tls_error(c, st);
@@ -2128,9 +2316,9 @@ static bool dial_tcp(net_conn *c, const char *host, int port,
 }
 
 bool net_conn_dial(net_conn *c, const char *host, int port, bool tls,
-                   int64_t deadline) {
+                   const net_tls *opts, int64_t deadline) {
    return dial_tcp(c, host, port, deadline) &&
-          (!tls || tls_start(c, host, deadline));
+          (!tls || tls_start(c, host, opts, deadline));
 }
 /* -- end net/net_conn_win32.c -- */
 #elif defined(__EMSCRIPTEN__)
@@ -2170,6 +2358,9 @@ typedef struct ssl_st SSL;
 typedef struct ssl_ctx_st SSL_CTX;
 typedef struct ssl_method_st SSL_METHOD;
 typedef struct x509_verify_param_st X509_VERIFY_PARAM;
+typedef struct bio_st BIO;
+typedef struct x509_st X509;
+typedef struct x509_store_st X509_STORE;
 
 enum {
    SSL_ERROR_SSL = 1,
@@ -2212,6 +2403,13 @@ static struct {
    X509_VERIFY_PARAM *(*SSL_get0_param)(SSL *);
    int (*X509_VERIFY_PARAM_set1_ip_asc)(X509_VERIFY_PARAM *, const char *);
    const char *(*X509_verify_cert_error_string)(long);
+   // For net_tls.ca_pem.
+   BIO *(*BIO_new_mem_buf)(const void *, int);
+   int (*BIO_free)(BIO *);
+   X509 *(*PEM_read_bio_X509)(BIO *, X509 **, void *, void *);
+   void (*X509_free)(X509 *);
+   X509_STORE *(*SSL_CTX_get_cert_store)(const SSL_CTX *);
+   int (*X509_STORE_add_cert)(X509_STORE *, X509 *);
    unsigned long (*ERR_get_error)(void);
    void (*ERR_error_string_n)(unsigned long, char *, size_t);
    void (*ERR_clear_error)(void);
@@ -2280,6 +2478,12 @@ static void load_libssl(void) {
    OPTIONAL(SSL_get0_param);
    OPTIONAL(X509_VERIFY_PARAM_set1_ip_asc);
    OPTIONAL(X509_verify_cert_error_string);
+   OPTIONAL(BIO_new_mem_buf);
+   OPTIONAL(BIO_free);
+   OPTIONAL(PEM_read_bio_X509);
+   OPTIONAL(X509_free);
+   OPTIONAL(SSL_CTX_get_cert_store);
+   OPTIONAL(X509_STORE_add_cert);
    OPTIONAL(ERR_get_error);
    OPTIONAL(ERR_error_string_n);
    OPTIONAL(ERR_clear_error);
@@ -2585,7 +2789,32 @@ static bool is_ip_literal(const char *host) {
           inet_pton(AF_INET6, host, buf) == 1;
 }
 
-static bool tls_start(net_conn *c, const char *host, int64_t deadline) {
+// Adds the certificates in pem to ctx's trusted store. Returns how many.
+static int add_ca_pem(SSL_CTX *ctx, const char *pem) {
+   if (!ssl.BIO_new_mem_buf || !ssl.BIO_free || !ssl.PEM_read_bio_X509 ||
+       !ssl.X509_free || !ssl.SSL_CTX_get_cert_store || !ssl.X509_STORE_add_cert)
+      return 0;
+   size_t len = strlen(pem);
+   BIO *bio = ssl.BIO_new_mem_buf(pem, len > INT_MAX ? INT_MAX : (int)len);
+   if (!bio)
+      return 0;
+   X509_STORE *store = ssl.SSL_CTX_get_cert_store(ctx);
+   int n = 0;
+   X509 *x;
+   while ((x = ssl.PEM_read_bio_X509(bio, NULL, NULL, NULL))) {
+      ssl.X509_STORE_add_cert(store, x); // 0 for a duplicate: fine
+      ssl.X509_free(x);
+      n++;
+   }
+   ssl.BIO_free(bio);
+   if (ssl.ERR_clear_error)
+      ssl.ERR_clear_error(); // the end of the PEM text reads as an error
+   return n;
+}
+
+static bool tls_start(net_conn *c, const char *host, const net_tls *opts,
+                      int64_t deadline) {
+   bool verify = !(opts && opts->insecure_skip_verify);
    pthread_once(&ssl_once, load_libssl);
    if (!ssl.loaded) {
       NET_CONN_FAIL(c, NET_ERR_TLS, "%s", ssl.error);
@@ -2606,7 +2835,7 @@ static bool tls_start(net_conn *c, const char *host, int64_t deadline) {
                     SSL_MODE_ENABLE_PARTIAL_WRITE |
                         SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER,
                     NULL);
-   ssl.SSL_CTX_set_verify(c->ctx, SSL_VERIFY_PEER, NULL);
+   ssl.SSL_CTX_set_verify(c->ctx, verify ? SSL_VERIFY_PEER : 0, NULL);
    ssl.SSL_CTX_set_default_verify_paths(c->ctx);
    // For systems whose libssl was built with another default directory.
    static const char *const bundles[] = {
@@ -2629,9 +2858,17 @@ static bool tls_start(net_conn *c, const char *host, int64_t deadline) {
       NET_CONN_FAIL(c, NET_ERR_TLS, "TLS: cannot create connection");
       return false;
    }
+   if (verify && opts && opts->ca_pem && add_ca_pem(c->ctx, opts->ca_pem) == 0) {
+      NET_CONN_FAIL(c, NET_ERR_CERT,
+                    "TLS: no certificate in ca_pem (or libssl can't read it)");
+      return false;
+   }
+
    if (is_ip_literal(host)) {
       // No SNI for addresses; the certificate must name the address.
-      if (!ssl.SSL_get0_param || !ssl.X509_VERIFY_PARAM_set1_ip_asc ||
+      if (!verify) {
+         // nothing to check
+      } else if (!ssl.SSL_get0_param || !ssl.X509_VERIFY_PARAM_set1_ip_asc ||
           !ssl.X509_VERIFY_PARAM_set1_ip_asc(ssl.SSL_get0_param(c->ssl),
                                              host)) {
          NET_CONN_FAIL(c, NET_ERR_TLS,
@@ -2641,7 +2878,7 @@ static bool tls_start(net_conn *c, const char *host, int64_t deadline) {
    } else {
       ssl.SSL_ctrl(c->ssl, SSL_CTRL_SET_TLSEXT_HOSTNAME,
                    TLSEXT_NAMETYPE_host_name, (void *)host);
-      if (!ssl.SSL_set1_host(c->ssl, host)) {
+      if (verify && !ssl.SSL_set1_host(c->ssl, host)) {
          NET_CONN_FAIL(c, NET_ERR_TLS, "TLS: bad host name");
          return false;
       }
@@ -2678,9 +2915,9 @@ static bool tls_start(net_conn *c, const char *host, int64_t deadline) {
 }
 
 bool net_conn_dial(net_conn *c, const char *host, int port, bool tls,
-                   int64_t deadline) {
+                   const net_tls *opts, int64_t deadline) {
    return dial_tcp(c, host, port, deadline) &&
-          (!tls || tls_start(c, host, deadline));
+          (!tls || tls_start(c, host, opts, deadline));
 }
 /* -- end net/net_conn_unix.c -- */
 #endif
@@ -2729,6 +2966,55 @@ long net_conn_read_some(net_conn *c, void *buf, size_t n, int64_t deadline) {
          return NET_CONN_ERR;
    }
 }
+
+#ifdef NET_CONN_DER_CERTS
+
+static int base64_value(char ch) {
+   if (ch >= 'A' && ch <= 'Z')
+      return ch - 'A';
+   if (ch >= 'a' && ch <= 'z')
+      return ch - 'a' + 26;
+   if (ch >= '0' && ch <= '9')
+      return ch - '0' + 52;
+   if (ch == '+')
+      return 62;
+   if (ch == '/')
+      return 63;
+   return -1;
+}
+
+bool net_pem_next(const char **pem, unsigned char **der, size_t *len) {
+   static const char begin[] = "-----BEGIN CERTIFICATE-----";
+   static const char end[] = "-----END CERTIFICATE-----";
+   const char *b = *pem ? strstr(*pem, begin) : NULL;
+   const char *e = b ? strstr(b, end) : NULL;
+   if (!e)
+      return false;
+   b += sizeof(begin) - 1;
+   *pem = e + sizeof(end) - 1;
+   unsigned char *out = malloc((size_t)(e - b) / 4 * 3 + 3);
+   if (!out)
+      return false;
+   size_t n = 0;
+   uint32_t acc = 0;
+   int bits = 0;
+   for (const char *p = b; p < e && *p != '='; p++) {
+      int v = base64_value(*p);
+      if (v < 0)
+         continue; // line breaks
+      acc = (acc << 6) | (uint32_t)v;
+      bits += 6;
+      if (bits >= 8) {
+         bits -= 8;
+         out[n++] = (unsigned char)(acc >> bits);
+      }
+   }
+   *der = out;
+   *len = n;
+   return true;
+}
+
+#endif
 
 #endif
 /* -- end net/net_conn.c -- */
@@ -3483,6 +3769,7 @@ struct websocket {
    char **headers, **protocols;
    int connect_timeout_ms, ping_interval_ms;
    size_t max_send; // 0: no limit
+   net_tls tls;     // ca_pem is our copy
 
    net_mutex cb_lock;
    bool freed; // under cb_lock: no more callbacks
@@ -3884,6 +4171,7 @@ out:
 static void websocket_destroy(websocket *w) {
    net_url_free(&w->url);
    free(w->url_str);
+   free((char *)w->tls.ca_pem);
    net_strv_free(w->headers);
    net_strv_free(w->protocols);
    free(w->out);
@@ -3902,7 +4190,7 @@ static void websocket_run(void *arg) {
    char reason[124] = "";
    int code = WEBSOCKET_CLOSE_ABNORMAL;
    int64_t deadline = net_now_ms() + w->connect_timeout_ms;
-   if (!net_conn_dial(w->conn, w->url.host, w->url.port, w->url.secure,
+   if (!net_conn_dial(w->conn, w->url.host, w->url.port, w->url.secure, &w->tls,
                       deadline)) {
       ws_conn_error(w, "", &err);
    } else if (handshake(w, deadline, &err)) {
@@ -3980,6 +4268,15 @@ websocket *websocket_start(const websocket_desc *desc,
    net_mutex_init(&w->cb_lock);
 
    bool ok = true;
+   w->tls.insecure_skip_verify = o.tls.insecure_skip_verify;
+   if (o.tls.ca_pem) {
+      size_t n = strlen(o.tls.ca_pem) + 1;
+      char *ca = malloc(n);
+      if (ca)
+         memcpy(ca, o.tls.ca_pem, n);
+      w->tls.ca_pem = ca;
+      ok = ca != NULL;
+   }
    w->headers = net_strv_copy(r.headers, &ok);
    w->protocols = net_strv_copy(r.protocols, &ok);
    w->conn = ok ? net_conn_new() : NULL;
@@ -4640,6 +4937,7 @@ struct http {
    int64_t end; // timeout_ms after http_start, -1 for none
    size_t max_body;   // buffered mode (no on_data)
    int max_redirects; // -1: don't follow
+   net_tls tls;       // ca_pem is our copy
 
    // Network thread only.
    char *url_str;      // h->url when the head arrived, for res.url
@@ -4809,11 +5107,14 @@ static bool decode(http *h, http_body *b, const char *buf, size_t len,
 
 /* The pool */
 
+// Connections are shared only between requests with the same TLS options.
 typedef struct {
    char host[256];
    int port;
    bool tls;
-   int active; // requests holding a slot
+   bool skip_verify;
+   char *ca_pem; // NULL: the system's roots only
+   int active;   // requests holding a slot
    int n_idle;
    net_conn *idle[NET_MAX_PER_HOST];
    int64_t idle_since[NET_MAX_PER_HOST];
@@ -4826,21 +5127,37 @@ static struct {
    size_t n, cap;
 } pool = {NET_SLOCK_INIT, NET_SCOND_INIT, NULL, 0, 0};
 
+static bool same_ca(const char *a, const char *b) {
+   return a == b || (a && b && strcmp(a, b) == 0);
+}
+
 // pool.lock held. NULL when out of memory (create) or absent.
 static pool_host *pool_find(const char *host, int port, bool tls,
-                            bool create) {
+                            const net_tls *o, bool create) {
+   bool skip = tls && o->insecure_skip_verify;
+   const char *ca = tls && !skip ? o->ca_pem : NULL;
    for (size_t i = 0; i < pool.n; i++) {
       pool_host *p = &pool.hosts[i];
-      if (p->port == port && p->tls == tls && strcmp(p->host, host) == 0)
+      if (p->port == port && p->tls == tls && strcmp(p->host, host) == 0 &&
+          p->skip_verify == skip && same_ca(p->ca_pem, ca))
          return p;
    }
    if (!create)
       return NULL;
+   char *ca_copy = NULL;
+   if (ca) {
+      size_t n = strlen(ca) + 1;
+      if (!(ca_copy = malloc(n)))
+         return NULL;
+      memcpy(ca_copy, ca, n);
+   }
    if (pool.n == pool.cap) {
       size_t cap = pool.cap ? pool.cap * 2 : 8;
       pool_host *hs = realloc(pool.hosts, cap * sizeof(*hs));
-      if (!hs)
+      if (!hs) {
+         free(ca_copy);
          return NULL;
+      }
       pool.hosts = hs;
       pool.cap = cap;
    }
@@ -4849,6 +5166,8 @@ static pool_host *pool_find(const char *host, int port, bool tls,
    snprintf(p->host, sizeof(p->host), "%s", host);
    p->port = port;
    p->tls = tls;
+   p->skip_verify = skip;
+   p->ca_pem = ca_copy;
    return p;
 }
 
@@ -4869,8 +5188,10 @@ static size_t pool_expire(net_conn **out, size_t cap) {
          p->idle[k] = p->idle[p->n_idle];
          p->idle_since[k] = p->idle_since[p->n_idle];
       }
-      if (p->active == 0 && p->n_idle == 0)
+      if (p->active == 0 && p->n_idle == 0) {
+         free(p->ca_pem);
          pool.hosts[i] = pool.hosts[--pool.n];
+      }
       else
          i++;
    }
@@ -4904,7 +5225,8 @@ static bool pool_acquire(http *h, net_conn **reused, net_error *err) {
          net_error_set(err, NET_ERR_CANCELLED, "cancelled");
          break;
       }
-      pool_host *p = pool_find(h->url.host, h->url.port, h->url.secure, true);
+      pool_host *p = pool_find(h->url.host, h->url.port, h->url.secure,
+                               &h->tls, true);
       if (!p) {
          net_error_set(err, NET_ERR_NOMEM, "out of memory");
          break;
@@ -4945,7 +5267,8 @@ static void pool_release(http *h, net_conn *keep) {
    }
    h->slot = false;
    net_slock_lock(&pool.lock);
-   pool_host *p = pool_find(h->slot_host, h->slot_port, h->slot_tls, false);
+   pool_host *p =
+       pool_find(h->slot_host, h->slot_port, h->slot_tls, &h->tls, false);
    if (p) {
       p->active--;
       if (keep && p->n_idle < NET_MAX_PER_HOST) {
@@ -4975,7 +5298,7 @@ static bool exchange(http *h, char *buf, size_t *len, size_t *used,
    *len = 0;
    int64_t deadline = capped(h, net_now_ms() + h->connect_timeout_ms);
    if (!h->dialed) {
-      if (!net_conn_dial(c, h->url.host, h->url.port, h->url.secure,
+      if (!net_conn_dial(c, h->url.host, h->url.port, h->url.secure, &h->tls,
                          deadline)) {
          if (net_conn_code(c) == NET_ERR_TIMEOUT && past_end(h))
             total_timeout(h, err);
@@ -5285,6 +5608,7 @@ out:
 static void http_destroy(http *h) {
    net_url_free(&h->url);
    free(h->url_str);
+   free((char *)h->tls.ca_pem);
    net_strv_free(h->headers);
    free(h->req_body);
    free(h->head);
@@ -5365,6 +5689,15 @@ http *http_start(const http_desc *desc, const http_request *req) {
    net_mutex_init(&h->cb_lock);
 
    bool ok = true;
+   h->tls.insecure_skip_verify = o.tls.insecure_skip_verify;
+   if (o.tls.ca_pem) {
+      size_t n = strlen(o.tls.ca_pem) + 1;
+      char *ca = malloc(n);
+      if (ca)
+         memcpy(ca, o.tls.ca_pem, n);
+      h->tls.ca_pem = ca;
+      ok = ca != NULL;
+   }
    h->headers = net_strv_copy(r.headers, &ok);
    if (ok && r.body) {
       h->has_body = true;

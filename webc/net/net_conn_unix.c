@@ -34,6 +34,9 @@ typedef struct ssl_st SSL;
 typedef struct ssl_ctx_st SSL_CTX;
 typedef struct ssl_method_st SSL_METHOD;
 typedef struct x509_verify_param_st X509_VERIFY_PARAM;
+typedef struct bio_st BIO;
+typedef struct x509_st X509;
+typedef struct x509_store_st X509_STORE;
 
 enum {
    SSL_ERROR_SSL = 1,
@@ -76,6 +79,13 @@ static struct {
    X509_VERIFY_PARAM *(*SSL_get0_param)(SSL *);
    int (*X509_VERIFY_PARAM_set1_ip_asc)(X509_VERIFY_PARAM *, const char *);
    const char *(*X509_verify_cert_error_string)(long);
+   // For net_tls.ca_pem.
+   BIO *(*BIO_new_mem_buf)(const void *, int);
+   int (*BIO_free)(BIO *);
+   X509 *(*PEM_read_bio_X509)(BIO *, X509 **, void *, void *);
+   void (*X509_free)(X509 *);
+   X509_STORE *(*SSL_CTX_get_cert_store)(const SSL_CTX *);
+   int (*X509_STORE_add_cert)(X509_STORE *, X509 *);
    unsigned long (*ERR_get_error)(void);
    void (*ERR_error_string_n)(unsigned long, char *, size_t);
    void (*ERR_clear_error)(void);
@@ -144,6 +154,12 @@ static void load_libssl(void) {
    OPTIONAL(SSL_get0_param);
    OPTIONAL(X509_VERIFY_PARAM_set1_ip_asc);
    OPTIONAL(X509_verify_cert_error_string);
+   OPTIONAL(BIO_new_mem_buf);
+   OPTIONAL(BIO_free);
+   OPTIONAL(PEM_read_bio_X509);
+   OPTIONAL(X509_free);
+   OPTIONAL(SSL_CTX_get_cert_store);
+   OPTIONAL(X509_STORE_add_cert);
    OPTIONAL(ERR_get_error);
    OPTIONAL(ERR_error_string_n);
    OPTIONAL(ERR_clear_error);
@@ -449,7 +465,32 @@ static bool is_ip_literal(const char *host) {
           inet_pton(AF_INET6, host, buf) == 1;
 }
 
-static bool tls_start(net_conn *c, const char *host, int64_t deadline) {
+// Adds the certificates in pem to ctx's trusted store. Returns how many.
+static int add_ca_pem(SSL_CTX *ctx, const char *pem) {
+   if (!ssl.BIO_new_mem_buf || !ssl.BIO_free || !ssl.PEM_read_bio_X509 ||
+       !ssl.X509_free || !ssl.SSL_CTX_get_cert_store || !ssl.X509_STORE_add_cert)
+      return 0;
+   size_t len = strlen(pem);
+   BIO *bio = ssl.BIO_new_mem_buf(pem, len > INT_MAX ? INT_MAX : (int)len);
+   if (!bio)
+      return 0;
+   X509_STORE *store = ssl.SSL_CTX_get_cert_store(ctx);
+   int n = 0;
+   X509 *x;
+   while ((x = ssl.PEM_read_bio_X509(bio, NULL, NULL, NULL))) {
+      ssl.X509_STORE_add_cert(store, x); // 0 for a duplicate: fine
+      ssl.X509_free(x);
+      n++;
+   }
+   ssl.BIO_free(bio);
+   if (ssl.ERR_clear_error)
+      ssl.ERR_clear_error(); // the end of the PEM text reads as an error
+   return n;
+}
+
+static bool tls_start(net_conn *c, const char *host, const net_tls *opts,
+                      int64_t deadline) {
+   bool verify = !(opts && opts->insecure_skip_verify);
    pthread_once(&ssl_once, load_libssl);
    if (!ssl.loaded) {
       NET_CONN_FAIL(c, NET_ERR_TLS, "%s", ssl.error);
@@ -470,7 +511,7 @@ static bool tls_start(net_conn *c, const char *host, int64_t deadline) {
                     SSL_MODE_ENABLE_PARTIAL_WRITE |
                         SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER,
                     NULL);
-   ssl.SSL_CTX_set_verify(c->ctx, SSL_VERIFY_PEER, NULL);
+   ssl.SSL_CTX_set_verify(c->ctx, verify ? SSL_VERIFY_PEER : 0, NULL);
    ssl.SSL_CTX_set_default_verify_paths(c->ctx);
    // For systems whose libssl was built with another default directory.
    static const char *const bundles[] = {
@@ -493,9 +534,17 @@ static bool tls_start(net_conn *c, const char *host, int64_t deadline) {
       NET_CONN_FAIL(c, NET_ERR_TLS, "TLS: cannot create connection");
       return false;
    }
+   if (verify && opts && opts->ca_pem && add_ca_pem(c->ctx, opts->ca_pem) == 0) {
+      NET_CONN_FAIL(c, NET_ERR_CERT,
+                    "TLS: no certificate in ca_pem (or libssl can't read it)");
+      return false;
+   }
+
    if (is_ip_literal(host)) {
       // No SNI for addresses; the certificate must name the address.
-      if (!ssl.SSL_get0_param || !ssl.X509_VERIFY_PARAM_set1_ip_asc ||
+      if (!verify) {
+         // nothing to check
+      } else if (!ssl.SSL_get0_param || !ssl.X509_VERIFY_PARAM_set1_ip_asc ||
           !ssl.X509_VERIFY_PARAM_set1_ip_asc(ssl.SSL_get0_param(c->ssl),
                                              host)) {
          NET_CONN_FAIL(c, NET_ERR_TLS,
@@ -505,7 +554,7 @@ static bool tls_start(net_conn *c, const char *host, int64_t deadline) {
    } else {
       ssl.SSL_ctrl(c->ssl, SSL_CTRL_SET_TLSEXT_HOSTNAME,
                    TLSEXT_NAMETYPE_host_name, (void *)host);
-      if (!ssl.SSL_set1_host(c->ssl, host)) {
+      if (verify && !ssl.SSL_set1_host(c->ssl, host)) {
          NET_CONN_FAIL(c, NET_ERR_TLS, "TLS: bad host name");
          return false;
       }
@@ -542,7 +591,7 @@ static bool tls_start(net_conn *c, const char *host, int64_t deadline) {
 }
 
 bool net_conn_dial(net_conn *c, const char *host, int port, bool tls,
-                   int64_t deadline) {
+                   const net_tls *opts, int64_t deadline) {
    return dial_tcp(c, host, port, deadline) &&
-          (!tls || tls_start(c, host, deadline));
+          (!tls || tls_start(c, host, opts, deadline));
 }

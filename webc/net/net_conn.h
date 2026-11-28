@@ -42,9 +42,20 @@ enum { NET_READ = 1, NET_WRITE = 2, NET_WAKE = 4 };
 NET_INTERNAL net_conn *net_conn_new(void);
 
 // Resolves host and connects, then does the TLS handshake and verifies the
-// certificate against host when tls is set. False with net_conn_error set.
+// certificate against host when tls is set, with opts (may be NULL; must
+// outlive the connection). False with net_conn_error set.
 NET_INTERNAL bool net_conn_dial(net_conn *c, const char *host, int port,
-                                bool tls, int64_t deadline);
+                                bool tls, const net_tls *opts,
+                                int64_t deadline);
+
+// The backends that take certificates as DER (libssl reads PEM itself).
+#if (defined(__APPLE__) && !defined(NET_BACKEND_UNIX)) || defined(_WIN32)
+#define NET_CONN_DER_CERTS
+// The next certificate in a PEM text, as DER: *der (malloc'd, *len bytes)
+// and *pem moves past it. False when there are no more, or out of memory.
+NET_INTERNAL bool net_pem_next(const char **pem, unsigned char **der,
+                               size_t *len);
+#endif
 
 // > 0: bytes read. NET_CONN_AGAIN: nothing yet, wait for NET_READ. NET_CONN_EOF: the
 // peer closed the connection. NET_CONN_ERR: see net_conn_error.

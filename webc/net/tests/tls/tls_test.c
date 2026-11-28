@@ -1,0 +1,117 @@
+/* net_tls against a local HTTPS server with a certificate from a throwaway
+ * CA (tls/run.sh): the system roots refuse it, insecure_skip_verify and
+ * ca_pem with that CA accept it, another CA doesn't. Usage:
+ * tls_test <port> <ca.pem> <other-ca.pem> */
+
+#define _POSIX_C_SOURCE 200809L
+
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "net/net.h"
+
+static int failures;
+
+#define CHECK(cond)                                                            \
+   do {                                                                        \
+      if (!(cond)) {                                                           \
+         fprintf(stderr, "%s:%d: CHECK(%s) failed\n", __FILE__, __LINE__,      \
+                 #cond);                                                       \
+         failures++;                                                           \
+      }                                                                        \
+   } while (0)
+
+typedef struct {
+   pthread_mutex_t m;
+   pthread_cond_t c;
+   bool done;
+   int status, code;
+   char body[64], error[256];
+} result;
+
+static void on_done(http *h, const http_response *res, const net_error *err,
+                    void *ud) {
+   (void)h;
+   result *r = ud;
+   pthread_mutex_lock(&r->m);
+   r->done = true;
+   r->status = res ? res->status : -1;
+   r->code = err ? err->code : NET_OK;
+   snprintf(r->error, sizeof(r->error), "%s", err ? err->message : "");
+   if (res && res->body)
+      snprintf(r->body, sizeof(r->body), "%s", res->body);
+   pthread_cond_broadcast(&r->c);
+   pthread_mutex_unlock(&r->m);
+}
+
+static char url[64];
+
+static result get(net_tls tls) {
+   result r = {.m = PTHREAD_MUTEX_INITIALIZER, .c = PTHREAD_COND_INITIALIZER};
+   http *h = http_start(&(http_desc){.on_done = on_done, .user_data = &r,
+                                     .tls = tls, .timeout_ms = 10000},
+                        &(http_request){.url = url});
+   CHECK(h != NULL);
+   pthread_mutex_lock(&r.m);
+   while (!r.done)
+      pthread_cond_wait(&r.c, &r.m);
+   pthread_mutex_unlock(&r.m);
+   http_free(h);
+   return r;
+}
+
+static char *slurp(const char *path) {
+   FILE *f = fopen(path, "rb");
+   if (!f)
+      return NULL;
+   char *s = calloc(1, 1 << 16);
+   fread(s, 1, (1 << 16) - 1, f);
+   fclose(f);
+   return s;
+}
+
+int main(int argc, char **argv) {
+   if (argc < 4) {
+      fprintf(stderr, "usage: tls_test <port> <ca.pem> <other-ca.pem>\n");
+      return 1;
+   }
+   snprintf(url, sizeof(url), "https://127.0.0.1:%s/", argv[1]);
+   char *ca = slurp(argv[2]), *other = slurp(argv[3]);
+   CHECK(ca && other);
+
+   // Skip first: its connection is pooled, and must not serve the requests
+   // below, which verify.
+   result r = get((net_tls){.insecure_skip_verify = true});
+   CHECK(r.code == NET_OK && r.status == 200 && strcmp(r.body, "secure") == 0);
+
+   r = get((net_tls){0});
+   CHECK(r.code == NET_ERR_CERT);
+   if (r.code != NET_ERR_CERT)
+      fprintf(stderr, "  default: %d %s\n", r.code, r.error);
+
+   r = get((net_tls){.ca_pem = ca});
+   CHECK(r.code == NET_OK && strcmp(r.body, "secure") == 0);
+   if (r.code)
+      fprintf(stderr, "  ca_pem: %d %s\n", r.code, r.error);
+   r = get((net_tls){.ca_pem = ca}); // again, on the pooled connection
+   CHECK(r.code == NET_OK);
+
+   r = get((net_tls){.ca_pem = other});
+   CHECK(r.code == NET_ERR_CERT);
+   if (r.code != NET_ERR_CERT)
+      fprintf(stderr, "  other ca: %d %s\n", r.code, r.error);
+
+   r = get((net_tls){.ca_pem = "not a certificate"});
+   CHECK(r.code == NET_ERR_CERT);
+
+   free(ca);
+   free(other);
+   if (failures) {
+      fprintf(stderr, "%d failure(s)\n", failures);
+      return 1;
+   }
+   printf("tls_test: ok\n");
+   return 0;
+}

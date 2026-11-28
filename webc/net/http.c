@@ -53,6 +53,7 @@ struct http {
    int64_t end; // timeout_ms after http_start, -1 for none
    size_t max_body;   // buffered mode (no on_data)
    int max_redirects; // -1: don't follow
+   net_tls tls;       // ca_pem is our copy
 
    // Network thread only.
    char *url_str;      // h->url when the head arrived, for res.url
@@ -222,11 +223,14 @@ static bool decode(http *h, http_body *b, const char *buf, size_t len,
 
 /* The pool */
 
+// Connections are shared only between requests with the same TLS options.
 typedef struct {
    char host[256];
    int port;
    bool tls;
-   int active; // requests holding a slot
+   bool skip_verify;
+   char *ca_pem; // NULL: the system's roots only
+   int active;   // requests holding a slot
    int n_idle;
    net_conn *idle[NET_MAX_PER_HOST];
    int64_t idle_since[NET_MAX_PER_HOST];
@@ -239,21 +243,37 @@ static struct {
    size_t n, cap;
 } pool = {NET_SLOCK_INIT, NET_SCOND_INIT, NULL, 0, 0};
 
+static bool same_ca(const char *a, const char *b) {
+   return a == b || (a && b && strcmp(a, b) == 0);
+}
+
 // pool.lock held. NULL when out of memory (create) or absent.
 static pool_host *pool_find(const char *host, int port, bool tls,
-                            bool create) {
+                            const net_tls *o, bool create) {
+   bool skip = tls && o->insecure_skip_verify;
+   const char *ca = tls && !skip ? o->ca_pem : NULL;
    for (size_t i = 0; i < pool.n; i++) {
       pool_host *p = &pool.hosts[i];
-      if (p->port == port && p->tls == tls && strcmp(p->host, host) == 0)
+      if (p->port == port && p->tls == tls && strcmp(p->host, host) == 0 &&
+          p->skip_verify == skip && same_ca(p->ca_pem, ca))
          return p;
    }
    if (!create)
       return NULL;
+   char *ca_copy = NULL;
+   if (ca) {
+      size_t n = strlen(ca) + 1;
+      if (!(ca_copy = malloc(n)))
+         return NULL;
+      memcpy(ca_copy, ca, n);
+   }
    if (pool.n == pool.cap) {
       size_t cap = pool.cap ? pool.cap * 2 : 8;
       pool_host *hs = realloc(pool.hosts, cap * sizeof(*hs));
-      if (!hs)
+      if (!hs) {
+         free(ca_copy);
          return NULL;
+      }
       pool.hosts = hs;
       pool.cap = cap;
    }
@@ -262,6 +282,8 @@ static pool_host *pool_find(const char *host, int port, bool tls,
    snprintf(p->host, sizeof(p->host), "%s", host);
    p->port = port;
    p->tls = tls;
+   p->skip_verify = skip;
+   p->ca_pem = ca_copy;
    return p;
 }
 
@@ -282,8 +304,10 @@ static size_t pool_expire(net_conn **out, size_t cap) {
          p->idle[k] = p->idle[p->n_idle];
          p->idle_since[k] = p->idle_since[p->n_idle];
       }
-      if (p->active == 0 && p->n_idle == 0)
+      if (p->active == 0 && p->n_idle == 0) {
+         free(p->ca_pem);
          pool.hosts[i] = pool.hosts[--pool.n];
+      }
       else
          i++;
    }
@@ -317,7 +341,8 @@ static bool pool_acquire(http *h, net_conn **reused, net_error *err) {
          net_error_set(err, NET_ERR_CANCELLED, "cancelled");
          break;
       }
-      pool_host *p = pool_find(h->url.host, h->url.port, h->url.secure, true);
+      pool_host *p = pool_find(h->url.host, h->url.port, h->url.secure,
+                               &h->tls, true);
       if (!p) {
          net_error_set(err, NET_ERR_NOMEM, "out of memory");
          break;
@@ -358,7 +383,8 @@ static void pool_release(http *h, net_conn *keep) {
    }
    h->slot = false;
    net_slock_lock(&pool.lock);
-   pool_host *p = pool_find(h->slot_host, h->slot_port, h->slot_tls, false);
+   pool_host *p =
+       pool_find(h->slot_host, h->slot_port, h->slot_tls, &h->tls, false);
    if (p) {
       p->active--;
       if (keep && p->n_idle < NET_MAX_PER_HOST) {
@@ -388,7 +414,7 @@ static bool exchange(http *h, char *buf, size_t *len, size_t *used,
    *len = 0;
    int64_t deadline = capped(h, net_now_ms() + h->connect_timeout_ms);
    if (!h->dialed) {
-      if (!net_conn_dial(c, h->url.host, h->url.port, h->url.secure,
+      if (!net_conn_dial(c, h->url.host, h->url.port, h->url.secure, &h->tls,
                          deadline)) {
          if (net_conn_code(c) == NET_ERR_TIMEOUT && past_end(h))
             total_timeout(h, err);
@@ -698,6 +724,7 @@ out:
 static void http_destroy(http *h) {
    net_url_free(&h->url);
    free(h->url_str);
+   free((char *)h->tls.ca_pem);
    net_strv_free(h->headers);
    free(h->req_body);
    free(h->head);
@@ -778,6 +805,15 @@ http *http_start(const http_desc *desc, const http_request *req) {
    net_mutex_init(&h->cb_lock);
 
    bool ok = true;
+   h->tls.insecure_skip_verify = o.tls.insecure_skip_verify;
+   if (o.tls.ca_pem) {
+      size_t n = strlen(o.tls.ca_pem) + 1;
+      char *ca = malloc(n);
+      if (ca)
+         memcpy(ca, o.tls.ca_pem, n);
+      h->tls.ca_pem = ca;
+      ok = ca != NULL;
+   }
    h->headers = net_strv_copy(r.headers, &ok);
    if (ok && r.body) {
       h->has_body = true;

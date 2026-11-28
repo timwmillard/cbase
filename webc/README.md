@@ -66,7 +66,7 @@ Apple systems too.
 Link `webc.h` with:
 
 - Apple: `-framework Network -framework Security`
-- Windows: `ws2_32 secur32 bcrypt`
+- Windows: `ws2_32 secur32 crypt32 bcrypt`
 - Elsewhere: `-ldl -lpthread`
 - Emscripten: `-lwebsocket.js`
 
@@ -193,6 +193,20 @@ static void on_data(http *h, const char *data, size_t len, void *ud) {
 - Your `Host` and `User-Agent` replace the library's; `Content-Length`,
   `Transfer-Encoding` and `Connection` are dropped, since the library frames
   the body itself. In a WebSocket handshake only `Host` can be replaced.
+
+## TLS
+
+`https://` and `wss://` verify the server against the system's trusted
+certificates. `http_desc.tls` / `websocket_desc.tls` (a `net_tls`) change
+that, e.g. for a development server:
+
+```c
+.tls = {.ca_pem = dev_ca_pem}             // also trust this CA (PEM text)
+.tls = {.insecure_skip_verify = true}     // trust anything: local dev only
+```
+
+Connections are only reused between requests with the same `tls`. The
+browser build ignores it (the browser owns TLS).
 
 ## Errors
 
@@ -366,7 +380,9 @@ feature macros ahead of the hoisted system headers.
 
 ## Tests
 
-`make test` runs everything: a smoke test of the generated `webc.h` (on macOS
+`make test` runs everything (with `openssl` and `python3`, also
+`net/tests/tls/`: `net_tls` against a local HTTPS server on each backend;
+on macOS the POSIX backend uses Homebrew's OpenSSL or `NET_LIBSSL`): a smoke test of the generated `webc.h` (on macOS
 also with `NET_BACKEND_UNIX`), the single-file header tests in `tests/`, then
 `net/tests/` — the protocol tests and http/websocket against in-process servers on
 127.0.0.1 (about 15 s, no outside network). With `emcc` and `node` on the

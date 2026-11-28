@@ -5,6 +5,9 @@
 #   make tsan     the same with ThreadSanitizer
 #   make asan     the same with AddressSanitizer + UBSan
 #
+# With openssl and python3 on the PATH, make test also runs tls/tls_test
+# (net_tls: insecure_skip_verify, ca_pem) against a local HTTPS server.
+#
 # With emcc and node on the PATH, make test also builds ../../webc.h for wasm
 # and runs web/*_web_test.c (the browser backends) under node against
 # web/server.mjs.
@@ -48,21 +51,37 @@ $(BUILD)/%_test_unix: %_test.c $(NET_DEP)
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(SAN) -DNET_BACKEND_UNIX $< $(NET_SRC) -o $@ $(UNIX_LIBS)
 
-test: $(PROGS)
+TLS_PROGS = $(BUILD)/tls_test $(if $(UNIX_PROGS),$(BUILD)/tls_test_unix)
+
+$(BUILD)/tls_test: tls/tls_test.c $(NET_DEP)
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(SAN) $< $(NET_SRC) -o $@ $(NATIVE_LIBS)
+
+$(BUILD)/tls_test_unix: tls/tls_test.c $(NET_DEP)
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(SAN) -DNET_BACKEND_UNIX $< $(NET_SRC) -o $@ $(UNIX_LIBS)
+
+test: $(PROGS) $(TLS_PROGS)
 	@for p in $(PROGS); do echo "== $$p"; ./$$p || exit 1; done
+	@if command -v openssl >/dev/null && command -v python3 >/dev/null; then \
+	   sh tls/run.sh $(BUILD) $(TLS_PROGS); \
+	 else echo "== tls tests skipped: no openssl or python3"; fi
 	@if command -v emcc >/dev/null && command -v node >/dev/null; then \
 	   echo "== web/websocket_web_test (emcc, node)"; sh web/run.sh $(BUILD); \
 	 else echo "== web tests skipped: no emcc or node"; fi
 
-# The sanitizer runs skip the browser test.
+# The sanitizer runs skip the browser tests.
 tsan:
 	$(MAKE) BUILD=build-tsan SAN=-fsanitize=thread native-test
 
 asan:
 	$(MAKE) BUILD=build-asan SAN="-fsanitize=address,undefined -fno-omit-frame-pointer" native-test
 
-native-test: $(PROGS)
+native-test: $(PROGS) $(TLS_PROGS)
 	@for p in $(PROGS); do echo "== $$p"; ./$$p || exit 1; done
+	@if command -v openssl >/dev/null && command -v python3 >/dev/null; then \
+	   sh tls/run.sh $(BUILD) $(TLS_PROGS); \
+	 else echo "== tls tests skipped: no openssl or python3"; fi
 
 clean:
 	rm -rf build build-tsan build-asan

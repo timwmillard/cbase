@@ -37,6 +37,7 @@ struct websocket {
    char **headers, **protocols;
    int connect_timeout_ms, ping_interval_ms;
    size_t max_send; // 0: no limit
+   net_tls tls;     // ca_pem is our copy
 
    net_mutex cb_lock;
    bool freed; // under cb_lock: no more callbacks
@@ -438,6 +439,7 @@ out:
 static void websocket_destroy(websocket *w) {
    net_url_free(&w->url);
    free(w->url_str);
+   free((char *)w->tls.ca_pem);
    net_strv_free(w->headers);
    net_strv_free(w->protocols);
    free(w->out);
@@ -456,7 +458,7 @@ static void websocket_run(void *arg) {
    char reason[124] = "";
    int code = WEBSOCKET_CLOSE_ABNORMAL;
    int64_t deadline = net_now_ms() + w->connect_timeout_ms;
-   if (!net_conn_dial(w->conn, w->url.host, w->url.port, w->url.secure,
+   if (!net_conn_dial(w->conn, w->url.host, w->url.port, w->url.secure, &w->tls,
                       deadline)) {
       ws_conn_error(w, "", &err);
    } else if (handshake(w, deadline, &err)) {
@@ -534,6 +536,15 @@ websocket *websocket_start(const websocket_desc *desc,
    net_mutex_init(&w->cb_lock);
 
    bool ok = true;
+   w->tls.insecure_skip_verify = o.tls.insecure_skip_verify;
+   if (o.tls.ca_pem) {
+      size_t n = strlen(o.tls.ca_pem) + 1;
+      char *ca = malloc(n);
+      if (ca)
+         memcpy(ca, o.tls.ca_pem, n);
+      w->tls.ca_pem = ca;
+      ok = ca != NULL;
+   }
    w->headers = net_strv_copy(r.headers, &ok);
    w->protocols = net_strv_copy(r.protocols, &ok);
    w->conn = ok ? net_conn_new() : NULL;

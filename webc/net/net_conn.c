@@ -57,4 +57,53 @@ long net_conn_read_some(net_conn *c, void *buf, size_t n, int64_t deadline) {
    }
 }
 
+#ifdef NET_CONN_DER_CERTS
+
+static int base64_value(char ch) {
+   if (ch >= 'A' && ch <= 'Z')
+      return ch - 'A';
+   if (ch >= 'a' && ch <= 'z')
+      return ch - 'a' + 26;
+   if (ch >= '0' && ch <= '9')
+      return ch - '0' + 52;
+   if (ch == '+')
+      return 62;
+   if (ch == '/')
+      return 63;
+   return -1;
+}
+
+bool net_pem_next(const char **pem, unsigned char **der, size_t *len) {
+   static const char begin[] = "-----BEGIN CERTIFICATE-----";
+   static const char end[] = "-----END CERTIFICATE-----";
+   const char *b = *pem ? strstr(*pem, begin) : NULL;
+   const char *e = b ? strstr(b, end) : NULL;
+   if (!e)
+      return false;
+   b += sizeof(begin) - 1;
+   *pem = e + sizeof(end) - 1;
+   unsigned char *out = malloc((size_t)(e - b) / 4 * 3 + 3);
+   if (!out)
+      return false;
+   size_t n = 0;
+   uint32_t acc = 0;
+   int bits = 0;
+   for (const char *p = b; p < e && *p != '='; p++) {
+      int v = base64_value(*p);
+      if (v < 0)
+         continue; // line breaks
+      acc = (acc << 6) | (uint32_t)v;
+      bits += 6;
+      if (bits >= 8) {
+         bits -= 8;
+         out[n++] = (unsigned char)(acc >> bits);
+      }
+   }
+   *der = out;
+   *len = n;
+   return true;
+}
+
+#endif
+
 #endif

@@ -262,11 +262,17 @@ webc should too, without a blocking call.
 
 A `.tls` sub-struct shared by `http_desc` and `websocket_desc`:
 
-- [ ] `insecure_skip_verify` for localhost / self-signed development. Loud
+- [x] `insecure_skip_verify` for localhost / self-signed development. Loud
       name, off by default.
-- [ ] Custom CA (PEM string) in addition to the system store: Unix loads
+- [x] Custom CA (PEM string) in addition to the system store: Unix loads
       bundles already; Apple via `sec_protocol_options_set_verify_block`;
-      Windows via manual chain verification.
+      Windows via manual chain verification. (`net_tls.ca_pem`. Unix: the
+      PEM into the context's X509_STORE; Apple: anchors added to the
+      trust, system ones kept; Windows: manual validation, the system
+      chain first, then the CA as exclusive root, SSL policy for the host;
+      needs `crypt32`. Tested on Apple and Unix against a local HTTPS
+      server; the Windows code is compile-checked only. The pool keys on
+      the TLS options too.)
 
 ## 4. WebSocket features
 
@@ -459,5 +465,5 @@ Browser parity first: the items that make native behave like `fetch` /
    HTTP backend~~ done
 8. ~~Total timeout, smaller fixes~~ done
 9. ~~Per-host limit, then keep-alive~~ done
-10. SSE id/retry, TLS options
+10. ~~SSE id/retry, TLS options~~ done
 11. The rest as needed

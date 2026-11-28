@@ -14,6 +14,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <wincrypt.h>
 #define SECURITY_WIN32
 #include <schannel.h>
 #include <security.h>
@@ -404,14 +405,109 @@ static bool send_out(net_conn *c, int64_t deadline) {
    return true;
 }
 
-static bool tls_start(net_conn *c, const char *host, int64_t deadline) {
+#if defined(_MSC_VER)
+#pragma comment(lib, "crypt32")
+#endif
+
+// Builds the chain for cert (with roots as the only trusted roots, or the
+// system's when NULL) and checks it for host. 0 or the CERT_E_* error.
+static DWORD chain_error(PCCERT_CONTEXT cert, HCERTSTORE roots,
+                         wchar_t *host) {
+   HCERTCHAINENGINE engine = NULL;
+   if (roots) {
+      CERT_CHAIN_ENGINE_CONFIG cfg = {0};
+      cfg.cbSize = sizeof(cfg);
+      cfg.hExclusiveRoot = roots; // Windows 8+
+      if (!CertCreateCertificateChainEngine(&cfg, &engine))
+         return GetLastError();
+   }
+   LPSTR usage[] = {(LPSTR)szOID_PKIX_KP_SERVER_AUTH};
+   CERT_CHAIN_PARA para = {0};
+   para.cbSize = sizeof(para);
+   para.RequestedUsage.dwType = USAGE_MATCH_TYPE_AND;
+   para.RequestedUsage.Usage.cUsageIdentifier = 1;
+   para.RequestedUsage.Usage.rgpszUsageIdentifier = usage;
+   PCCERT_CHAIN_CONTEXT chain = NULL;
+   DWORD err = 0;
+   if (!CertGetCertificateChain(engine, cert, NULL, cert->hCertStore, &para, 0,
+                                NULL, &chain)) {
+      err = GetLastError();
+   } else {
+      SSL_EXTRA_CERT_CHAIN_POLICY_PARA ssl = {0};
+      ssl.cbSize = sizeof(ssl);
+      ssl.dwAuthType = AUTHTYPE_SERVER;
+      ssl.pwszServerName = host;
+      CERT_CHAIN_POLICY_PARA policy = {0};
+      policy.cbSize = sizeof(policy);
+      policy.pvExtraPolicyPara = &ssl;
+      CERT_CHAIN_POLICY_STATUS status = {0};
+      status.cbSize = sizeof(status);
+      if (!CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_SSL, chain,
+                                            &policy, &status))
+         err = GetLastError();
+      else
+         err = status.dwError;
+      CertFreeCertificateChain(chain);
+   }
+   if (engine)
+      CertFreeCertificateChainEngine(engine);
+   return err;
+}
+
+// Manual validation (net_tls.ca_pem): the server's certificate against the
+// system's roots, or else against the certificates in pem.
+static bool verify_server(net_conn *c, const char *host, const char *pem) {
+   PCCERT_CONTEXT server = NULL;
+   SECURITY_STATUS st = QueryContextAttributesA(
+       &c->ctx, SECPKG_ATTR_REMOTE_CERT_CONTEXT, &server);
+   if (st != SEC_E_OK || !server) {
+      tls_error(c, st);
+      return false;
+   }
+   wchar_t whost[256];
+   if (!MultiByteToWideChar(CP_UTF8, 0, host, -1, whost, 256))
+      whost[0] = 0;
+   DWORD err = chain_error(server, NULL, whost);
+   if (err) {
+      HCERTSTORE roots =
+          CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, NULL);
+      int n = 0;
+      unsigned char *der;
+      size_t len;
+      while (roots && net_pem_next(&pem, &der, &len)) {
+         if (CertAddEncodedCertificateToStore(roots, X509_ASN_ENCODING, der,
+                                              (DWORD)len,
+                                              CERT_STORE_ADD_USE_EXISTING,
+                                              NULL))
+            n++;
+         free(der);
+      }
+      if (n)
+         err = chain_error(server, roots, whost);
+      if (roots)
+         CertCloseStore(roots, 0);
+   }
+   CertFreeCertificateContext(server);
+   if (err) {
+      win_error(c, NET_ERR_CERT, "TLS: certificate not accepted", err);
+      return false;
+   }
+   return true;
+}
+
+static bool tls_start(net_conn *c, const char *host, const net_tls *opts,
+                      int64_t deadline) {
    c->tls = true;
+   bool skip = opts && opts->insecure_skip_verify;
+   bool own_ca = !skip && opts && opts->ca_pem;
    SCHANNEL_CRED cred = {0};
    cred.dwVersion = SCHANNEL_CRED_VERSION;
    // Protocol versions follow the system's policy; validation is automatic,
-   // against the Windows certificate store and the host name.
-   cred.dwFlags = SCH_USE_STRONG_CRYPTO | SCH_CRED_AUTO_CRED_VALIDATION |
-                  SCH_CRED_NO_DEFAULT_CREDS;
+   // against the Windows certificate store and the host name, unless
+   // net_tls asks for something else (then it is ours, or none).
+   cred.dwFlags = SCH_USE_STRONG_CRYPTO | SCH_CRED_NO_DEFAULT_CREDS |
+                  (skip || own_ca ? SCH_CRED_MANUAL_CRED_VALIDATION
+                                  : SCH_CRED_AUTO_CRED_VALIDATION);
    SECURITY_STATUS st = AcquireCredentialsHandleA(
        NULL, (SEC_CHAR *)UNISP_NAME_A, SECPKG_CRED_OUTBOUND, NULL, &cred, NULL,
        NULL, &c->cred, NULL);
@@ -457,6 +553,8 @@ static bool tls_start(net_conn *c, const char *host, int64_t deadline) {
       }
    }
 
+   if (own_ca && !verify_server(c, host, opts->ca_pem))
+      return false;
    st = QueryContextAttributesA(&c->ctx, SECPKG_ATTR_STREAM_SIZES, &c->sizes);
    if (st != SEC_E_OK) {
       tls_error(c, st);
@@ -662,7 +760,7 @@ static bool dial_tcp(net_conn *c, const char *host, int port,
 }
 
 bool net_conn_dial(net_conn *c, const char *host, int port, bool tls,
-                   int64_t deadline) {
+                   const net_tls *opts, int64_t deadline) {
    return dial_tcp(c, host, port, deadline) &&
-          (!tls || tls_start(c, host, deadline));
+          (!tls || tls_start(c, host, opts, deadline));
 }
