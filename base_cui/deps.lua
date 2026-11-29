@@ -18,6 +18,7 @@ return {
             'include/**',
             'src/**',
             'third_party/**',
+            'docs/**',
         },
     },
 }

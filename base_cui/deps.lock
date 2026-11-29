@@ -21,6 +21,1534 @@ return {
         sha256 = "e19645edc182c5e531485a3e0dfaf4722514c8627a7f55e62e3c7b60bd6a2f36",
       },
       {
+        path = "deps/CUI/docs/CONTRIBUTING.md",
+        sha256 = "22b04758934aeefd760a594c7d0486a08065609c706c6037fe71050d342b90b5",
+      },
+      {
+        path = "deps/CUI/docs/README.md",
+        sha256 = "9aa46e135ba8e1cc5d9efe00a6bf201c1338da829ef9c5769f0898c056216f56",
+      },
+      {
+        path = "deps/CUI/docs/apps.md",
+        sha256 = "d04035d17974b69ab26e1ddf4d96e5b4619c6da095cc9621a4b130d92dbdc9f1",
+      },
+      {
+        path = "deps/CUI/docs/architecture.md",
+        sha256 = "08a99228070ba1a5b736691b85181d60e632a40d817ef839c2db24db65cd88b3",
+      },
+      {
+        path = "deps/CUI/docs/components-more.md",
+        sha256 = "4ced89e4cc279de4584bdc8d8220de36c4254ac2ec1dd96da1ba5c45ac59efa5",
+      },
+      {
+        path = "deps/CUI/docs/components.md",
+        sha256 = "d225fce8b4200ec6b0d9f2cbc20225c62d67ee843896134ede1e808656294e19",
+      },
+      {
+        path = "deps/CUI/docs/custom-components.md",
+        sha256 = "2283c697450783e1a8bc9a322593309e675292f424a2b97ad6d9aa906dffa03d",
+      },
+      {
+        path = "deps/CUI/docs/design.md",
+        sha256 = "2288d396ff6bd93d69d3e45d7c302c3012521c42874662390c74919febafb856",
+      },
+      {
+        path = "deps/CUI/docs/faq.md",
+        sha256 = "1726cbde3eaf8bb162958496408d643719dae14018c3fd2c77771708afb095b3",
+      },
+      {
+        path = "deps/CUI/docs/getting-started.md",
+        sha256 = "c0fb9d90ca080d2a3b63da3608ef452f39caa1b9a372932cc26acf5eda8ed447",
+      },
+      {
+        path = "deps/CUI/docs/icons.md",
+        sha256 = "075838570dd24fc3df03a0e8306a2ba07102bab6a2566ea9ab173c9c9bbbfb63",
+      },
+      {
+        path = "deps/CUI/docs/images/components/accordion.png",
+        sha256 = "9792537ffd2689bceb14a5fecc7dd9849da95faa05c63e1c229e83158aa10294",
+      },
+      {
+        path = "deps/CUI/docs/images/components/agent-plan-dark.png",
+        sha256 = "1a9de439af9af4b88999a82449964784847ce57c2f010932b4a362bfb3f6500b",
+      },
+      {
+        path = "deps/CUI/docs/images/components/agent-plan.png",
+        sha256 = "fb57642e93bd5c1614a5cf4e03da6362f84aff56a43bf186ef94da405e0e2209",
+      },
+      {
+        path = "deps/CUI/docs/images/components/alerts-dark.png",
+        sha256 = "051aa4345b8ed54c0af306bbbfc5293c3257b4e2ab6a48d4402fb4c3741360e3",
+      },
+      {
+        path = "deps/CUI/docs/images/components/alerts.png",
+        sha256 = "89377019b7c1ccd17850e4da3f1bd9c4b63538d8bc834a0a375fff436b59b7e6",
+      },
+      {
+        path = "deps/CUI/docs/images/components/api-explorer-dark.png",
+        sha256 = "f93218e4b28dc8c523e96ce146fd33b6af019395892264d07a1eca8f49c79a7b",
+      },
+      {
+        path = "deps/CUI/docs/images/components/api-explorer.png",
+        sha256 = "0c9acb804e9866b14a9f6b7fd09fc3f140fe413f1ba7764f17d9f65991f095fb",
+      },
+      {
+        path = "deps/CUI/docs/images/components/app-chrome-dark.png",
+        sha256 = "0192ea78c2528a3ae0f008f7dff6bbe20888247b9ed744b3a767880835278853",
+      },
+      {
+        path = "deps/CUI/docs/images/components/app-chrome.png",
+        sha256 = "29e6c80450eb13a56386b5edc21a4d06b3b455bb46309d44c7eafd3da54221e2",
+      },
+      {
+        path = "deps/CUI/docs/images/components/aspect-picker-dark.png",
+        sha256 = "5a901d36690555337f03274c4302c2eeba2e0171dca2388f02d7575a63b5cac8",
+      },
+      {
+        path = "deps/CUI/docs/images/components/aspect-picker.png",
+        sha256 = "feab9a959aee611dc3325440cdaebab96235f6ba0f920c73605415bb80dc13a7",
+      },
+      {
+        path = "deps/CUI/docs/images/components/badges-dark.png",
+        sha256 = "26ef861e6cc8d270a08c526bf525df31e609c53ddb5e37346d96214a7cfb5140",
+      },
+      {
+        path = "deps/CUI/docs/images/components/badges.png",
+        sha256 = "1ad57f0323bdb60b1fd8580c017734d32655efade38d8df46c47de03e4c348c4",
+      },
+      {
+        path = "deps/CUI/docs/images/components/banner-countdown-dark.png",
+        sha256 = "309901252afa5a779dcaa51a8c6b04600a3eeb71a33299427ee7439a87449939",
+      },
+      {
+        path = "deps/CUI/docs/images/components/banner-countdown.png",
+        sha256 = "fed96c0006f774e44290b987b1ee18ba9934990fe5339e62a9993e84052bb50d",
+      },
+      {
+        path = "deps/CUI/docs/images/components/bar-donut-dark.png",
+        sha256 = "43a4b6b5ceb7afd3d8be879e854cf2600c0b3f7fbc454c88f55f7d56a3ea567c",
+      },
+      {
+        path = "deps/CUI/docs/images/components/bar-donut.png",
+        sha256 = "7f489289b71696e2c8f0004653bbfdc200f6a7eff8d4ac341b1dc9114467882d",
+      },
+      {
+        path = "deps/CUI/docs/images/components/bar-list-rings-dark.png",
+        sha256 = "282c488d12583e0a6cb75fafd734ec6af0654229a7d5150ce39ee01e0fb13eff",
+      },
+      {
+        path = "deps/CUI/docs/images/components/bar-list-rings.png",
+        sha256 = "6dfd8ae36837d935ee30eee0c62a76a975ba80b6b887dc280e5d7d065efdd8df",
+      },
+      {
+        path = "deps/CUI/docs/images/components/blame-dark.png",
+        sha256 = "e6e5ad1afee9251d92af6678266c369b28ef84720569cb991975759fe485c11d",
+      },
+      {
+        path = "deps/CUI/docs/images/components/blame.png",
+        sha256 = "48dda1c2ac940e2ba40dc7eb84d96c4216f61a6bd9c99e8b24f43ed6918c5cce",
+      },
+      {
+        path = "deps/CUI/docs/images/components/button-extras-dark.png",
+        sha256 = "0a69c81a68ea3814041fa83e64409a6a7561ba949d9c0a0db8307b3f85cc56bd",
+      },
+      {
+        path = "deps/CUI/docs/images/components/button-extras.png",
+        sha256 = "c0e77cbc1e461cb714f5079404e0632563263f3047d009204355d04f192d0b3b",
+      },
+      {
+        path = "deps/CUI/docs/images/components/button-states-dark.png",
+        sha256 = "6022b248fcbd914e766842d2806d1407c58deecd7a0302a8aa455bf81bbbde31",
+      },
+      {
+        path = "deps/CUI/docs/images/components/button-states.png",
+        sha256 = "a0c9b0fa64f85622709037a11d2887b844d3f81ee442fff6fa0c2224e5c802fe",
+      },
+      {
+        path = "deps/CUI/docs/images/components/buttons-dark.png",
+        sha256 = "e8eefea4fd226b80bc5f3e02521dff3e1f495c4d9e8a1759fd28b6d5898ee07e",
+      },
+      {
+        path = "deps/CUI/docs/images/components/buttons.png",
+        sha256 = "d8a39874f3c52df46b0f64e0fc0ff9ef36f985453c9bcdb3dc1e510b638924a5",
+      },
+      {
+        path = "deps/CUI/docs/images/components/calendar-dark.png",
+        sha256 = "92dd7987d6b3781046f9cb957ad6ccfa207580698c597b4615f3002eb3ca6bb0",
+      },
+      {
+        path = "deps/CUI/docs/images/components/calendar-heatmap-dark.png",
+        sha256 = "715632a3c0c3549c70db20c260ddf9945ce3ebb6527bd322c6c7a1b57fb296ba",
+      },
+      {
+        path = "deps/CUI/docs/images/components/calendar-heatmap.png",
+        sha256 = "e32941911b0837f1817fb30b6e9f1bfd66fcf73ee035ab80e177cfcaa65f2e9d",
+      },
+      {
+        path = "deps/CUI/docs/images/components/calendar-months-dark.png",
+        sha256 = "93a9f752824573b3a29f12ab82d53acc9b1bbb73de5fc4c7fd7a56e9c7087c68",
+      },
+      {
+        path = "deps/CUI/docs/images/components/calendar-months.png",
+        sha256 = "ee1ce7e07b7d5f9074de34fc7e9b3f8743674d38642fab21d49055aa5bc84a7b",
+      },
+      {
+        path = "deps/CUI/docs/images/components/calendar.png",
+        sha256 = "b47d7fc3bccda21ef1f99ae05aef4bdf23928d64de8cf5786821e6bc7fe7d999",
+      },
+      {
+        path = "deps/CUI/docs/images/components/candlestick-dark.png",
+        sha256 = "c68ec9b45a3604678fb0801c37cec800d7cc1239be0d4134e76bbe117a25ade5",
+      },
+      {
+        path = "deps/CUI/docs/images/components/candlestick.png",
+        sha256 = "60d2d36c2c6ea7adfc8b7fa84df88c1743403c38cc2d6990f76b459f9132cb7d",
+      },
+      {
+        path = "deps/CUI/docs/images/components/canvas-controls-dark.png",
+        sha256 = "cad1ab454b69048ee0cbffea96d1794b97f3ce60e7eeb921a3c789171ddd8667",
+      },
+      {
+        path = "deps/CUI/docs/images/components/canvas-controls.png",
+        sha256 = "a9f415885bc9e361e470f8b33fcb541b774fa00bb89479d0a034633c6cde0881",
+      },
+      {
+        path = "deps/CUI/docs/images/components/capture-dark.png",
+        sha256 = "31c5587518db40a2a90e56e6a04837ba5b3a90847e4f2414d16e6796acec8a35",
+      },
+      {
+        path = "deps/CUI/docs/images/components/capture.png",
+        sha256 = "449be24b23b9796826d7e523f85ceaa4755633bb7d9121e3918bf42736cf378c",
+      },
+      {
+        path = "deps/CUI/docs/images/components/cards-dark.png",
+        sha256 = "e7d331d60a87bef55b099cfb161cef343b04da77c2a9afa6fddd80d96b383ce9",
+      },
+      {
+        path = "deps/CUI/docs/images/components/cards.png",
+        sha256 = "3a7b9e8ce75f9bfa9ca36cc0b3fc49d68d0226ee5bbea4420f58698964504c34",
+      },
+      {
+        path = "deps/CUI/docs/images/components/carousel-dark.png",
+        sha256 = "8b662667dc1f9f1d7ced1939660a3149fedbe8e4ea74bfe7f1c45741db54c1e0",
+      },
+      {
+        path = "deps/CUI/docs/images/components/carousel.png",
+        sha256 = "bac2429b86d8e531e7e698fd59acb20feb2dcc5c0b01838889c6763cd9a9eb5d",
+      },
+      {
+        path = "deps/CUI/docs/images/components/chart-annotations-dark.png",
+        sha256 = "9cf00f1bfbdc303b44eca1e02e01688c95e2cd48e935402bf89414c6d0ba2378",
+      },
+      {
+        path = "deps/CUI/docs/images/components/chart-annotations.png",
+        sha256 = "b0d8b7b929943c36e114652860873ef69ac7bbc158e66454f44794dc13123391",
+      },
+      {
+        path = "deps/CUI/docs/images/components/chat-dark.png",
+        sha256 = "31fc1bd927d128b18ac4a86b70871e587ada9e62f94c4c56fde2c5d7005d3092",
+      },
+      {
+        path = "deps/CUI/docs/images/components/chat.png",
+        sha256 = "3e67274ef3c8486c070c5392b6c3e4924dd9c731960236ab420baf0a0c2ae098",
+      },
+      {
+        path = "deps/CUI/docs/images/components/checklist-dark.png",
+        sha256 = "be1281a36f97b9d101ddbe68ff545a05adfc26e8ec7e2eff990369505d84383b",
+      },
+      {
+        path = "deps/CUI/docs/images/components/checklist.png",
+        sha256 = "ea330fb56f7c79ab558ff78971d55d821bc0bf8bd6fdabf66beef43e98f9c3a2",
+      },
+      {
+        path = "deps/CUI/docs/images/components/chips.png",
+        sha256 = "9ef99a687a67f77b30ad7fe3dce395f168a74fbd4c18ec26cab1b5db470f00b6",
+      },
+      {
+        path = "deps/CUI/docs/images/components/code-block-dark.png",
+        sha256 = "316ef0b37ce60aa3057baa5e73f35f2e3092ab63fb563f6e0f95b92f511a8704",
+      },
+      {
+        path = "deps/CUI/docs/images/components/code-block.png",
+        sha256 = "3e3e9f62e9163aae003ab18ee91a4c7ebcbc59acc27bd8f13b04699d9d561719",
+      },
+      {
+        path = "deps/CUI/docs/images/components/code-editor-dark.png",
+        sha256 = "764d431395d8ae601cd38667b8d463bea948687ec01de019a3b7e9980ae2143f",
+      },
+      {
+        path = "deps/CUI/docs/images/components/code-editor-text-dark.png",
+        sha256 = "e88100a610cc81334b0477920506ee86bc93a84fcef4230f34fcdba07c6bc326",
+      },
+      {
+        path = "deps/CUI/docs/images/components/code-editor-text.png",
+        sha256 = "41b44f23bd1b1943b14877283a77486aa6f742123d367b17024dd8b117537317",
+      },
+      {
+        path = "deps/CUI/docs/images/components/code-editor.png",
+        sha256 = "0cba59338a83f533b8f70dade4df37e6a75fba6f5a99dbdb1d8fc78231339307",
+      },
+      {
+        path = "deps/CUI/docs/images/components/command-palette-dark.png",
+        sha256 = "52f78015745087239a075f441f53d2791ca82e973f7b27bc90740c3502e0e887",
+      },
+      {
+        path = "deps/CUI/docs/images/components/command-palette.png",
+        sha256 = "28616700e98c467ca86fc2e18667012ab9b627e21843dabbf0e1aeb750430eff",
+      },
+      {
+        path = "deps/CUI/docs/images/components/comments-dark.png",
+        sha256 = "3cb47af54c75b6a1d8120b8059488a04e119e114901c82495919b9d9434a4727",
+      },
+      {
+        path = "deps/CUI/docs/images/components/comments.png",
+        sha256 = "38fa4760937744d6ac7f40ea4bf671cfb9534c16d8995a448ef920b266edb3e4",
+      },
+      {
+        path = "deps/CUI/docs/images/components/commit-graph-dark.png",
+        sha256 = "fdb920144bc2fcb8296fa889852de27859e006dbd0c8a4df8273745c616e9249",
+      },
+      {
+        path = "deps/CUI/docs/images/components/commit-graph.png",
+        sha256 = "bf4555a1a9608b31b08e337fb539314e815ad1bd433496cc034558568fc556e9",
+      },
+      {
+        path = "deps/CUI/docs/images/components/compare-stack-dark.png",
+        sha256 = "6c9e0f25884fbc714670f5752f92d23ce3cf0c31e6f79669596c297a69fb87ad",
+      },
+      {
+        path = "deps/CUI/docs/images/components/compare-stack.png",
+        sha256 = "3a33044e20952cc9d0ca4a35f9bb9c84b4f5fabfe1d5062e6dcddae532dfffbb",
+      },
+      {
+        path = "deps/CUI/docs/images/components/composer-dark.png",
+        sha256 = "c8696737c812f34a4c0e70e0a9015f867976cba044645925c56c2f2388d5f761",
+      },
+      {
+        path = "deps/CUI/docs/images/components/composer.png",
+        sha256 = "a699d36d685752e016ccfe77c2a74df6a5b7a32e5d55ac1ef20e7d198542125d",
+      },
+      {
+        path = "deps/CUI/docs/images/components/confirm-popover-dark.png",
+        sha256 = "5d583e667822289e7767868e71ba2d6e89dc548c23a383c24ce2ae730d59d8e6",
+      },
+      {
+        path = "deps/CUI/docs/images/components/confirm-popover.png",
+        sha256 = "6de54b08a0d1e6c2f2a7e44f27a71af3242d72070d304aa3b61f51a02e984855",
+      },
+      {
+        path = "deps/CUI/docs/images/components/coverage-dark.png",
+        sha256 = "ef9a1c11544787dca2341426b404da1537d8588df7e91a5d30280ac4066e87e2",
+      },
+      {
+        path = "deps/CUI/docs/images/components/coverage.png",
+        sha256 = "e1ebf0c909a1691f68da248b44ab129b0a1d77070c70d47532c1e03a2b810acc",
+      },
+      {
+        path = "deps/CUI/docs/images/components/curve-editor-dark.png",
+        sha256 = "a4272cbeb16e6748082e0120e4c7ad6731bd52a39d0e96e7ebb96d277ba005f0",
+      },
+      {
+        path = "deps/CUI/docs/images/components/curve-editor.png",
+        sha256 = "033139f7c8f0fba2f24f58999fc3b3c4494cde97535e0efc93dd00f5bbacd5b0",
+      },
+      {
+        path = "deps/CUI/docs/images/components/data-grid-dark.png",
+        sha256 = "a0e5dc1c32abe47332eda36fd5239be3f89c0209678a1a17081ad8a72ad111cf",
+      },
+      {
+        path = "deps/CUI/docs/images/components/data-grid.png",
+        sha256 = "bea6c36938a4a874cf7cd62108132eef7682deaece9e82d137b9edb233b6ca9d",
+      },
+      {
+        path = "deps/CUI/docs/images/components/date-range-dark.png",
+        sha256 = "27c7d270ce10e743752bdbeb22ac042a0395a68d9c4a6e565194e08c812d9297",
+      },
+      {
+        path = "deps/CUI/docs/images/components/date-range.png",
+        sha256 = "cfad7df42a1b8fe386bb4ffb13eaa22b149b27cbc2853ff0313b202e6b60f0d4",
+      },
+      {
+        path = "deps/CUI/docs/images/components/dialog-dark.png",
+        sha256 = "eb67f41995b7441fe48e3b79e4386c11caae12269db93827822af299f09764c8",
+      },
+      {
+        path = "deps/CUI/docs/images/components/dialog.png",
+        sha256 = "3ba862bd8dbacdf167903bc724fa0f09b74daed02ead5d1a4b3bfc2092f812bb",
+      },
+      {
+        path = "deps/CUI/docs/images/components/diff-view-dark.png",
+        sha256 = "30f9e911772e0f7536e3351c74eb5c878a27b5e1f99220de4c241149f79100e2",
+      },
+      {
+        path = "deps/CUI/docs/images/components/diff-view.png",
+        sha256 = "dfa79e34cb5848b735f3960d4c6db1f9dac12e1d9215b6ce1039f647df9724e4",
+      },
+      {
+        path = "deps/CUI/docs/images/components/dither-area-dark.png",
+        sha256 = "d2f66ad68cbae9c9a53d9f7ef00fceaecc87637388a3e1faeb31daeaad6d0ce2",
+      },
+      {
+        path = "deps/CUI/docs/images/components/dither-area.png",
+        sha256 = "322dcb578fc2026ca997f7a29b13769df0949134923fc3c6bdcfc14019196977",
+      },
+      {
+        path = "deps/CUI/docs/images/components/dither-progress-dark.png",
+        sha256 = "b4f3db52b28a5d77306b6926d08085d64943d90e606226fccd3fce3ac4e1e67b",
+      },
+      {
+        path = "deps/CUI/docs/images/components/dither-progress.png",
+        sha256 = "cc4007cd13d23f4bab81be36c07eafea26713be9cbea9cb4d021d8891e40cd37",
+      },
+      {
+        path = "deps/CUI/docs/images/components/dither-skeleton-dark.png",
+        sha256 = "6f44daedf76b406b86c6538d2676f1313a7f0caf93f72750faf5829604ea3216",
+      },
+      {
+        path = "deps/CUI/docs/images/components/dither-skeleton.png",
+        sha256 = "6835d11ed01b99419bd987b8fd9e5f117b87ddd2705c8c101139530f33d8a60d",
+      },
+      {
+        path = "deps/CUI/docs/images/components/dither-spinners-dark.png",
+        sha256 = "f5b28e41e9db3ed13d39600196c24616aec6d2fbbc31c55025fc52281d8ca618",
+      },
+      {
+        path = "deps/CUI/docs/images/components/dither-spinners.png",
+        sha256 = "ed6f50869e58ea63bfad3b2db0fb7e1e31522175169cafec4a1e7874ee2b86ed",
+      },
+      {
+        path = "deps/CUI/docs/images/components/dock-dark.png",
+        sha256 = "7235455722e9320c62fd4573062d2d837901266eeec0b99891e3c78c6a9acbae",
+      },
+      {
+        path = "deps/CUI/docs/images/components/dock.png",
+        sha256 = "343bd6f6b31dedff9bfe5b7cc79b0666ea15ee0e7b7efa835f77f5774462d2ee",
+      },
+      {
+        path = "deps/CUI/docs/images/components/docking-dark.png",
+        sha256 = "89fa0c483b9b9ff2f77a2db869e8c424e6712e2287e9045c0a0bda5ac5d4c585",
+      },
+      {
+        path = "deps/CUI/docs/images/components/docking.png",
+        sha256 = "8eefb9e500bc6c73d3de1d82e37044b78290c7cce491de8c6c4da0b351009d82",
+      },
+      {
+        path = "deps/CUI/docs/images/components/document-tabs-dark.png",
+        sha256 = "875c89d4c9b3df9508e569c7c235509989253283423a4fab2bdda1a95bf0a061",
+      },
+      {
+        path = "deps/CUI/docs/images/components/document-tabs.png",
+        sha256 = "a7120c0c0c9bd0e81c68a2cca8eb9727a99d0556f6102b803b03e2b05440dd21",
+      },
+      {
+        path = "deps/CUI/docs/images/components/dot-chart-dark.png",
+        sha256 = "1ce3ae11433a0104db77214e8e06cd23bb0b4053f133d4a6ba6d23535a394eb2",
+      },
+      {
+        path = "deps/CUI/docs/images/components/dot-chart.png",
+        sha256 = "bdfa97406da013ddb67287937e959f47b23d0b87f8f2f1b0eb5bbca83b9f8050",
+      },
+      {
+        path = "deps/CUI/docs/images/components/dot-display-dark.png",
+        sha256 = "1bfe3231450df310c7d62e5bba11efbc69e7894f794c01bd25c4e7633b2866d2",
+      },
+      {
+        path = "deps/CUI/docs/images/components/dot-display.png",
+        sha256 = "d895ffccc9c5d15583813e3da40254d8629b2a00adc714533f9afdcfbad87cda",
+      },
+      {
+        path = "deps/CUI/docs/images/components/emoji-picker-dark.png",
+        sha256 = "8c48eeafeb0b09c682fcd6b45abf114d7d29f1dc9dc28e30eda0efb3298e2e48",
+      },
+      {
+        path = "deps/CUI/docs/images/components/emoji-picker.png",
+        sha256 = "4c3a9e628dbb768fe85eff6d26693f9b2353b4bebea6f0a1836be9424f03399d",
+      },
+      {
+        path = "deps/CUI/docs/images/components/empty-state-dark.png",
+        sha256 = "49d09e059fe3106e5ede36aa078aed10f69e69de92d8ece33536832bfb6b108b",
+      },
+      {
+        path = "deps/CUI/docs/images/components/empty-state.png",
+        sha256 = "f2a548e561d9f6f31b419a7112ed93abe7da12fabd37b57c4b64357a8773dbf3",
+      },
+      {
+        path = "deps/CUI/docs/images/components/event-track-dark.png",
+        sha256 = "7ab949037f8baa2afaa9232b96e2a2659899732f8ec33ff3d7133ae54c15a16f",
+      },
+      {
+        path = "deps/CUI/docs/images/components/event-track.png",
+        sha256 = "c55cba3963dad9cca31159497858a3b5bde1cf0a2c27ba806b3fd96538d222cc",
+      },
+      {
+        path = "deps/CUI/docs/images/components/expandables-dark.png",
+        sha256 = "df6e318931ac0d3e182f17d91afe2bfda43e79eda18f315a776999e5bb952734",
+      },
+      {
+        path = "deps/CUI/docs/images/components/expandables.png",
+        sha256 = "bceaf0415571d93c1452b05b106ce4ad0d5a20adab96eae8cc4791bf994ae837",
+      },
+      {
+        path = "deps/CUI/docs/images/components/feature-flags-dark.png",
+        sha256 = "510207ebf0f8350c314f4e56b44d8ee3b4f6cafcdf3a0ba20749a148bc090486",
+      },
+      {
+        path = "deps/CUI/docs/images/components/feature-flags.png",
+        sha256 = "be52637f5e60fcff0d87ba7b13fb54c0682c97d56280d9462306bfd0f2b838d7",
+      },
+      {
+        path = "deps/CUI/docs/images/components/feedback.png",
+        sha256 = "db9071540664e35622bd8cd389fe78cc9463997fe4861fb5fd8361cd3f45cb78",
+      },
+      {
+        path = "deps/CUI/docs/images/components/file-browser-dark.png",
+        sha256 = "c006dc7d7dba590d2d1fe412df5904ce48a870a4b0d1f30b1ed010332f019261",
+      },
+      {
+        path = "deps/CUI/docs/images/components/file-browser.png",
+        sha256 = "2e9c17b88347f1ae31558b33d411222919fcfe03ba95b60c1e06a50f5fe439ab",
+      },
+      {
+        path = "deps/CUI/docs/images/components/flame-graph-dark.png",
+        sha256 = "7237d273499b3825465e2f1f26fa8c0193a2297a355cb4a51161716851c4031c",
+      },
+      {
+        path = "deps/CUI/docs/images/components/flame-graph.png",
+        sha256 = "f63dab46015eeb03a59a035926153b3bddc73e43ea5da95aa8d518e0adc7f924",
+      },
+      {
+        path = "deps/CUI/docs/images/components/format-bar-dark.png",
+        sha256 = "0fd673799a54c4a4a5b85fdf7076bd17fe5290ee53e910a358bb09a21b6f9255",
+      },
+      {
+        path = "deps/CUI/docs/images/components/format-bar.png",
+        sha256 = "5e51438562f3e2047dda0c7657dfccb1ee037ec3a2b598057ffd84de6ba4f127",
+      },
+      {
+        path = "deps/CUI/docs/images/components/funnel-split-dark.png",
+        sha256 = "77db7f7ca5daa54472347669fe29f900c93796e025f18acf3b8293c7c0aab2db",
+      },
+      {
+        path = "deps/CUI/docs/images/components/funnel-split.png",
+        sha256 = "16ce0be925504317ececee9b6f447deb4be55ea93ba1a169f278df63e1dd3bc3",
+      },
+      {
+        path = "deps/CUI/docs/images/components/gantt-dark.png",
+        sha256 = "b0270d49819b971b91364e2e5b309cb2f28b15521c4f834c7c270688090085b5",
+      },
+      {
+        path = "deps/CUI/docs/images/components/gantt.png",
+        sha256 = "a588c464f7d96c33de7ffd26990435f9c1e8e1cac234be69f8ea9edda20ade4a",
+      },
+      {
+        path = "deps/CUI/docs/images/components/gauges-dark.png",
+        sha256 = "0c6b6bc700299cc9c745e9a35097ae4becf92b7e4e0f331e0f1e7a199386098b",
+      },
+      {
+        path = "deps/CUI/docs/images/components/gauges.png",
+        sha256 = "c1a01634e9ba30f0184495bf9dca52b32264291116618fbcf6014de4dd5f45bb",
+      },
+      {
+        path = "deps/CUI/docs/images/components/gradient-editor-dark.png",
+        sha256 = "d9e184bf491ea164cbce49e3b5692d6939ba84a95275e19440c7dd6bed98f831",
+      },
+      {
+        path = "deps/CUI/docs/images/components/gradient-editor.png",
+        sha256 = "e52a896fb3dbb367b5c79d5f6bd75c22d8bd401cb875d194f0c9e20e9acbf99d",
+      },
+      {
+        path = "deps/CUI/docs/images/components/gradient-slider-dark.png",
+        sha256 = "64f72370513b732eaf44e08779c06ac63acfc870bc4dee6e819c80d2bbbdb509",
+      },
+      {
+        path = "deps/CUI/docs/images/components/gradient-slider.png",
+        sha256 = "6e5cfef130b3e81298f677e408fb6ee99358b63ab3a431edcdb5c0147bec1406",
+      },
+      {
+        path = "deps/CUI/docs/images/components/graph-view-dark.png",
+        sha256 = "6e5517779f79e6a2b2b95c39b30a1db306a629e59257009bb338afe2d6c7b72d",
+      },
+      {
+        path = "deps/CUI/docs/images/components/graph-view.png",
+        sha256 = "9e037eff969238cf15e28d62eeb1f4255c20259ea1347d455c9e32b687387c39",
+      },
+      {
+        path = "deps/CUI/docs/images/components/grouped-toolbar-dark.png",
+        sha256 = "81a361ee6ba725fef1396f70416ca2a3f61256b2e4cd081e142b281ea6dd9227",
+      },
+      {
+        path = "deps/CUI/docs/images/components/grouped-toolbar.png",
+        sha256 = "af262b4669d637fbc3f0db6ea5bc5120429420524f68a628a446588450e19fab",
+      },
+      {
+        path = "deps/CUI/docs/images/components/heatmap-dark.png",
+        sha256 = "3a26d38d903a31d9f4aca89c2d37ae61a6fcd869113fe37e22b73b50876cd768",
+      },
+      {
+        path = "deps/CUI/docs/images/components/heatmap.png",
+        sha256 = "04e398ee83a2818cdb064662fa524d742df9ccbe2a377cb317573fe677a43706",
+      },
+      {
+        path = "deps/CUI/docs/images/components/hex-viewer-dark.png",
+        sha256 = "04241bd43113ec4293d8b1c23ea3c7f4730b2eeeff99a81cae0ff85c6c884e6c",
+      },
+      {
+        path = "deps/CUI/docs/images/components/hex-viewer.png",
+        sha256 = "27bad2a8e2c5d56f1cce2dca563e77d13568934ad146d7c693b2b95cd2ec24bb",
+      },
+      {
+        path = "deps/CUI/docs/images/components/hover-card-dark.png",
+        sha256 = "9c12da8bb3f42b84bd1fbe9ecad11eb0e03d75a6f4355f79a41239836134ce16",
+      },
+      {
+        path = "deps/CUI/docs/images/components/hover-card.png",
+        sha256 = "71655aa28f858a29590daed047c0e6f47e2b21caaef3b535bc792e7e81e30195",
+      },
+      {
+        path = "deps/CUI/docs/images/components/icons.png",
+        sha256 = "ed2140d9fa58073f07370a61c4fa885fb6e80d8f938537c0b434f4cf18813327",
+      },
+      {
+        path = "deps/CUI/docs/images/components/image-viewer-dark.png",
+        sha256 = "5a4d7f05f43b4b30ca3cf9467f1483a5d2002364102cdabdc30469c3ccf7becb",
+      },
+      {
+        path = "deps/CUI/docs/images/components/image-viewer.png",
+        sha256 = "3decc28b396dd58e03b7ef3df490367e68811eec0a1643483fbc6c6969e0ffbb",
+      },
+      {
+        path = "deps/CUI/docs/images/components/inline-edit-dark.png",
+        sha256 = "7f53b2478299829239aeb7ac3d64af109ee486b66b2f2a97b6c0ac54f729c003",
+      },
+      {
+        path = "deps/CUI/docs/images/components/inline-edit.png",
+        sha256 = "b905b2a963c3e145ca29875c7dcd0cc819e21fbbb9c2a58fe5528ef143f57dc7",
+      },
+      {
+        path = "deps/CUI/docs/images/components/inputs-dark.png",
+        sha256 = "657eee461af91a75902415a966f35c2f772d5771b05915209b5a38f4e0442ae9",
+      },
+      {
+        path = "deps/CUI/docs/images/components/inputs.png",
+        sha256 = "c10762ba74095241b9d6ad7bde8307b45b2cff9be6d0326b82a3a7ba810bbba9",
+      },
+      {
+        path = "deps/CUI/docs/images/components/inspector-dark.png",
+        sha256 = "3330406f3f10d30494ad290a9dab600cf2d4115499269c677c2793953502363e",
+      },
+      {
+        path = "deps/CUI/docs/images/components/inspector.png",
+        sha256 = "0c54de93a2781e5e6a3d6891d3b1d1065a674c48a9f1a2949fbfeefaca1a6b8f",
+      },
+      {
+        path = "deps/CUI/docs/images/components/instruments-dark.png",
+        sha256 = "3d543d122d711b3fba70d13286adf3959242bb116526b5d388af162434452bfc",
+      },
+      {
+        path = "deps/CUI/docs/images/components/instruments.png",
+        sha256 = "295574b3ca0a6d29fbc552463166668ca1da7b9408620717c20381a5722381fa",
+      },
+      {
+        path = "deps/CUI/docs/images/components/json-view-dark.png",
+        sha256 = "4e4f4c3af932aff09f0686f5b39d870717d3a327a12d058929a6f864dde18655",
+      },
+      {
+        path = "deps/CUI/docs/images/components/json-view.png",
+        sha256 = "13cf04756dd6750b4f86f4b0b08805f0339cd6b56ca6814e6831373a3a0ff6e9",
+      },
+      {
+        path = "deps/CUI/docs/images/components/kanban-dark.png",
+        sha256 = "9e8cf1dc75813b971e6a1af4958a40a41bf2d9606add12338c60a6307b8da463",
+      },
+      {
+        path = "deps/CUI/docs/images/components/kanban.png",
+        sha256 = "797d8b97842716744bfac69c9856e415204da471b9dd20a98aae0afe279612d3",
+      },
+      {
+        path = "deps/CUI/docs/images/components/keymap-dark.png",
+        sha256 = "bba402b3482fbc80ca19d032349e6a2624ea983b7a3adb9c859c530f5b23cdb3",
+      },
+      {
+        path = "deps/CUI/docs/images/components/keymap.png",
+        sha256 = "3b5bee12a67d7adf5c6434f815d76ce87a5f1f14c2ceb2df01dcd12e7864bf0a",
+      },
+      {
+        path = "deps/CUI/docs/images/components/kv-editor-dark.png",
+        sha256 = "452b530ca0969a7466f65b61705e80684a10f5b86d95e03335161ffa1929f38a",
+      },
+      {
+        path = "deps/CUI/docs/images/components/kv-editor.png",
+        sha256 = "f127d52aba5c41527a4ea6f4520fa33cae147babf73ce970e2fc1120339cb408",
+      },
+      {
+        path = "deps/CUI/docs/images/components/line-chart-dark.png",
+        sha256 = "5efdd341dae07f6d0d4967277f7d153283b409170b0b9030098f0a1e1cc17c51",
+      },
+      {
+        path = "deps/CUI/docs/images/components/line-chart.png",
+        sha256 = "50d04035913c1ff683c72c55bc0f4eda67f4621d6a17bd953b3d4b1b93e90181",
+      },
+      {
+        path = "deps/CUI/docs/images/components/live-cursors-dark.png",
+        sha256 = "fb27edaa644350d021a4c5c82478ade06eb33c834856e98b5a071948b277babe",
+      },
+      {
+        path = "deps/CUI/docs/images/components/live-cursors.png",
+        sha256 = "26b2719c433943f6c7ea40d18697bad179a17c07743de576c0d600c6e8cd9d4d",
+      },
+      {
+        path = "deps/CUI/docs/images/components/loaders-dark.png",
+        sha256 = "49a6f9c8933d6b0540852c871a8cae3b57c1e4c17ae0c028f4a248cbec18e632",
+      },
+      {
+        path = "deps/CUI/docs/images/components/loaders.png",
+        sha256 = "432dbb4bf83c7ad6eb8bd69bb668c443e0770e402267162c7d1aa474a220489f",
+      },
+      {
+        path = "deps/CUI/docs/images/components/log-console-dark.png",
+        sha256 = "9fdd95b8e60b7f9cded29f3803b1a6d5e84d1022265eca4778a01c3bbae41f62",
+      },
+      {
+        path = "deps/CUI/docs/images/components/log-console.png",
+        sha256 = "184c2ef8f223127a34505ab1d848c5084cde289073fa1015f1546ad44e3d8704",
+      },
+      {
+        path = "deps/CUI/docs/images/components/markdown-dark.png",
+        sha256 = "0b5a1fd7b20557f1ebe64e65f22c2ede2ef59a00c2666d4d328774a0a04e7f67",
+      },
+      {
+        path = "deps/CUI/docs/images/components/markdown.png",
+        sha256 = "82f09059078a81a26f6c96fc845345d69a4328614bbd5f2e5d8ed27450c2aed3",
+      },
+      {
+        path = "deps/CUI/docs/images/components/menu-bar-dark.png",
+        sha256 = "01ac294b370567ad08753daf0b704ed0aaa0c9556e207a4ed44c6e940e8b99a7",
+      },
+      {
+        path = "deps/CUI/docs/images/components/menu-bar.png",
+        sha256 = "50b33cffeea3db54732e2690a379d6951ef8a555adb33f9cc870e3d709b7d32a",
+      },
+      {
+        path = "deps/CUI/docs/images/components/menu-dark.png",
+        sha256 = "24a498ea62fb59b6a6463f5e88a42e452f3a9608a2c834997af2a75ab0b73b5c",
+      },
+      {
+        path = "deps/CUI/docs/images/components/menu.png",
+        sha256 = "428c5add91bceff7c3940b8b478c8928820ef0e0e9d9a96d44b8a722891ba954",
+      },
+      {
+        path = "deps/CUI/docs/images/components/mixer-dark.png",
+        sha256 = "b83f06cca52b83ffb72b649e10c1044b16ddccd9c29dabd07431fbd72d6b1f17",
+      },
+      {
+        path = "deps/CUI/docs/images/components/mixer.png",
+        sha256 = "822c42d229b2ae8fd2bd0bd703d9180a79ae1e539fbb22a0cc4eaa815f125481",
+      },
+      {
+        path = "deps/CUI/docs/images/components/model-picker-dark.png",
+        sha256 = "8762cfcccc8c9c414abbbd3048795520a51af305c1bf61957287c80f9581812c",
+      },
+      {
+        path = "deps/CUI/docs/images/components/model-picker.png",
+        sha256 = "599dde510ec548888899ad21e9eede88a8c4d2b50b2e01a21b301cf3ddf22b03",
+      },
+      {
+        path = "deps/CUI/docs/images/components/month-calendar-dark.png",
+        sha256 = "1b3b109f5e5fabec9c9994b799cb0e0064528f34713dce613ec694e88e6ba3c5",
+      },
+      {
+        path = "deps/CUI/docs/images/components/month-calendar.png",
+        sha256 = "0fa1c6923d6c53ad527d754abc88eb9182874f2e50ae7405d4a3c4bed62befe5",
+      },
+      {
+        path = "deps/CUI/docs/images/components/morph-buttons-dark.png",
+        sha256 = "6dc085062e6328ed023b6bdc7c36dc9240cd8483949ff90bfc01663755912060",
+      },
+      {
+        path = "deps/CUI/docs/images/components/morph-buttons.png",
+        sha256 = "af3c23ad04f1dd0a4dd46e660fb92b802ddfa9ba0b7fd90ff2b3c486b6235c55",
+      },
+      {
+        path = "deps/CUI/docs/images/components/multi-select-dark.png",
+        sha256 = "895e938c3310e8e9cc48a2a3443574fb8ac914a06ac23985227612069ace3a5d",
+      },
+      {
+        path = "deps/CUI/docs/images/components/multi-select.png",
+        sha256 = "b342bd61c0cfb9baafe606742e258b617c1f7289476fade997229857fa1b352d",
+      },
+      {
+        path = "deps/CUI/docs/images/components/navigation.png",
+        sha256 = "b31bd3a786bdf9b99681ce54c36dbdac12312623efc61f3c99a33ea941d03f2d",
+      },
+      {
+        path = "deps/CUI/docs/images/components/node-editor-dark.png",
+        sha256 = "27637cdddd474d19f1095cc0e71fc5e0cb4bed178083b5cf213ef9f1611487a2",
+      },
+      {
+        path = "deps/CUI/docs/images/components/node-editor.png",
+        sha256 = "a131b3c5633d22aa4ac9433d229c6f2241560d1ea250482029b2b865ff80ceec",
+      },
+      {
+        path = "deps/CUI/docs/images/components/option-action-dark.png",
+        sha256 = "c91f191d0876f7329d8f3c0e8cc9938e4c39861b3902ca7cd13758ba42910812",
+      },
+      {
+        path = "deps/CUI/docs/images/components/option-action.png",
+        sha256 = "c16936c69a29014e21bb073841716a34fe9ff8ff8223c4ec6b7518afdbd36b3f",
+      },
+      {
+        path = "deps/CUI/docs/images/components/palette-strip-dark.png",
+        sha256 = "ea784358cc935e2f526141a0d266110d99ac5fab18009a94ecccc19b12e5b233",
+      },
+      {
+        path = "deps/CUI/docs/images/components/palette-strip.png",
+        sha256 = "fd1f106b6006e3c51c2b7abf622818124c463ff6b86b2dc9a081121b9a15b181",
+      },
+      {
+        path = "deps/CUI/docs/images/components/path-bar-dark.png",
+        sha256 = "20938568dd14c8f9bbc92f17bc9a9150245bd9b127a754aee7b5e1577b37601f",
+      },
+      {
+        path = "deps/CUI/docs/images/components/path-bar.png",
+        sha256 = "24e4bdb091ed4fd12a94aaeb2a470190f0f32efc591dd7363f5aaf42a5fd3fcc",
+      },
+      {
+        path = "deps/CUI/docs/images/components/pattern-meter-dark.png",
+        sha256 = "2dc64fb35daef010e50fd065ca0b16f8e74c9c7608d2279707f8d272c5f092a0",
+      },
+      {
+        path = "deps/CUI/docs/images/components/pattern-meter.png",
+        sha256 = "5a5fbbec0f0b38fd12f96bf0bec8790ded2b0ee66ab62b58c9b44dc8341abb15",
+      },
+      {
+        path = "deps/CUI/docs/images/components/pickers.png",
+        sha256 = "21241154f497053347f0e7a01ef5db424960d860c64255c02d22cf33f13c7691",
+      },
+      {
+        path = "deps/CUI/docs/images/components/pipeline-dark.png",
+        sha256 = "041646b318db2a150e561724fde1e8c284c5e5b0ca750036aa5617c94ba63c2a",
+      },
+      {
+        path = "deps/CUI/docs/images/components/pipeline.png",
+        sha256 = "0f8b3d981b3c3dddfbcc7728729e0082da855905165f8798ea7c65fb776e2e69",
+      },
+      {
+        path = "deps/CUI/docs/images/components/player-dark.png",
+        sha256 = "44b3d0b2d0f8282d02175378d96e9f3aeca3ce25b2308c57ba8cec61b8cf8d4d",
+      },
+      {
+        path = "deps/CUI/docs/images/components/player.png",
+        sha256 = "73837da129f45606d31ff5927cdcce385711783547514905a8de6604726497a9",
+      },
+      {
+        path = "deps/CUI/docs/images/components/presence-ticker-dark.png",
+        sha256 = "c5d6eb423e522293902d4e3ef96fdf97ed4151f91b84e4902705edcec79583bc",
+      },
+      {
+        path = "deps/CUI/docs/images/components/presence-ticker.png",
+        sha256 = "c7da03225086963d31e1c7eddaa5216665e289199947df311644d271229702f4",
+      },
+      {
+        path = "deps/CUI/docs/images/components/problems-dark.png",
+        sha256 = "fdf69e33a3d43d835a206e6755af2b1e7c6cf45ae80df7df79951a316c1b8f42",
+      },
+      {
+        path = "deps/CUI/docs/images/components/problems.png",
+        sha256 = "b4e05496f21cea6dbf07e13c648396f4e873b25349070519154d58058f3bdc0c",
+      },
+      {
+        path = "deps/CUI/docs/images/components/query-builder-dark.png",
+        sha256 = "7c4f59d172ebf7876e9af688ae9ac230ec6ded824fb4142866f5759f32e2faa4",
+      },
+      {
+        path = "deps/CUI/docs/images/components/query-builder.png",
+        sha256 = "742d67f17eb6d953061dbe0b892ab3620a553374125b95e7b6d3650665a26486",
+      },
+      {
+        path = "deps/CUI/docs/images/components/radio-cards-dark.png",
+        sha256 = "cdfc1a32dadc42c4121b41871395dd0e9f9ea0c77fa429352d81e6c7dffa34ad",
+      },
+      {
+        path = "deps/CUI/docs/images/components/radio-cards.png",
+        sha256 = "8193fcf2021c4433bd123a516ffce982b3690d6bf302af0881df706c5fe47c74",
+      },
+      {
+        path = "deps/CUI/docs/images/components/ratio-slider-dark.png",
+        sha256 = "ccb77bf7c3704b98b12bf1c713ec8b0765a09171edf00a1162614e6dc224c97f",
+      },
+      {
+        path = "deps/CUI/docs/images/components/ratio-slider.png",
+        sha256 = "a31d37423f667ef938efd01e15fdae7a1f9bda05ecb899d1c938b7d6d3232594",
+      },
+      {
+        path = "deps/CUI/docs/images/components/readouts-dark.png",
+        sha256 = "c0b7f764b09485fd7e298f3a1a40a303a551eeb12e1f066f1b4193c0eb6b1058",
+      },
+      {
+        path = "deps/CUI/docs/images/components/readouts.png",
+        sha256 = "efe2f1d1655eb40c4d41079a12a1582a8d150b097807ca30517f7a88ec1658f9",
+      },
+      {
+        path = "deps/CUI/docs/images/components/reasoning-tools-dark.png",
+        sha256 = "1334609fd21345e0cdec0b7aaaec5688f7b2a1dd2cc7c96c1d0de5351705f410",
+      },
+      {
+        path = "deps/CUI/docs/images/components/reasoning-tools.png",
+        sha256 = "4606ea19fefc17196a854febf7be83386df8ed19f9dcc6434b0dea190c34bfb0",
+      },
+      {
+        path = "deps/CUI/docs/images/components/regex-tester-dark.png",
+        sha256 = "2f74395123d370eaa152ed34e17e370063e39c20e1dab0dfdb67091a18a32e3b",
+      },
+      {
+        path = "deps/CUI/docs/images/components/regex-tester.png",
+        sha256 = "a99d287f989a8e54bbe40fd670a06765434ef9f0471ddd3a5bf0de901cad8948",
+      },
+      {
+        path = "deps/CUI/docs/images/components/request-bar-dark.png",
+        sha256 = "65d30c11cae797bad94b44084040b4558af63340c88fdba9d31ee8a730d3fec1",
+      },
+      {
+        path = "deps/CUI/docs/images/components/request-bar.png",
+        sha256 = "39fe491dc1a4d4158f6e335f106d043d7a175efe5f5f810cc416c9d84c080c51",
+      },
+      {
+        path = "deps/CUI/docs/images/components/result-card-dark.png",
+        sha256 = "c458d9478955488ccca044dfc00bfa029ca064226634165dc9464fedb2216b20",
+      },
+      {
+        path = "deps/CUI/docs/images/components/result-card.png",
+        sha256 = "137453b287d8082488a9b3eae9d374ceef6f0db92c7e5ce25a5efe5401b8e8d6",
+      },
+      {
+        path = "deps/CUI/docs/images/components/ruler-histogram-dark.png",
+        sha256 = "6ef619c2065f2d3aed8c45507e0b61dcb2fe6592d610c12c19a8c6a2401b16f4",
+      },
+      {
+        path = "deps/CUI/docs/images/components/ruler-histogram.png",
+        sha256 = "989cc78743f53e08c87f3ee2cd9a010b449bcf9b91a5cb4834b482ee6fbc2301",
+      },
+      {
+        path = "deps/CUI/docs/images/components/sankey-dark.png",
+        sha256 = "ff1e0a3ee2db67e819fe643b14228f726b8c448bd147d306a6a28cb2d21914db",
+      },
+      {
+        path = "deps/CUI/docs/images/components/sankey.png",
+        sha256 = "b69f903d8b07ccae74ca1ef97142a5e4c3c92dd7cfafc03b6ddc6fce3e4c4edb",
+      },
+      {
+        path = "deps/CUI/docs/images/components/scatter-dark.png",
+        sha256 = "d8adf089a12ec4bf7db4ca99a1a379e87e5246a58d4f261727b92867aae225fe",
+      },
+      {
+        path = "deps/CUI/docs/images/components/scatter.png",
+        sha256 = "634628e0623396505a603a5eb29a95ea36e206d333e2fc1ed5aa6fa8852dc992",
+      },
+      {
+        path = "deps/CUI/docs/images/components/schedule-picker-dark.png",
+        sha256 = "af022c93ce9ca94ea9a49df0ed313364e94e829dd7990f3f0999442d94a95ee8",
+      },
+      {
+        path = "deps/CUI/docs/images/components/schedule-picker.png",
+        sha256 = "13a8d838f613b6042890c8e4debb674fdcad0b96bd5666f73ef695501940b652",
+      },
+      {
+        path = "deps/CUI/docs/images/components/scrub-dark.png",
+        sha256 = "3a010d69e447d3585879bec47750d0909cbe77acc76d3365f77d4c25fe085687",
+      },
+      {
+        path = "deps/CUI/docs/images/components/scrub.png",
+        sha256 = "e680b815a62c4c2395281eca76cc710a6513f47ac2e0adc45a7499f11798fbda",
+      },
+      {
+        path = "deps/CUI/docs/images/components/seed-field-dark.png",
+        sha256 = "44e6bc09ea3266ae2b15c8e5d12c709155ef20f48dd0af89b37d3297fb7a34dc",
+      },
+      {
+        path = "deps/CUI/docs/images/components/seed-field.png",
+        sha256 = "1e743fbeb6a67b97112a913eb8280e2da6510d44a1bc0d7cae8f31f9d429c8af",
+      },
+      {
+        path = "deps/CUI/docs/images/components/segmented-dark.png",
+        sha256 = "4c26d84b947034439a22778c875c591f802d640503a830ad1c469a5aedc21a99",
+      },
+      {
+        path = "deps/CUI/docs/images/components/segmented.png",
+        sha256 = "29b0ac7619a6c8c6827d6ff80d0abc70340433bdafe03af4a7ae6345c91b193f",
+      },
+      {
+        path = "deps/CUI/docs/images/components/select-dark.png",
+        sha256 = "edc4db18f7cbddbd47b3a9c868eea6d64b48aa444bbeac8d69cc64e131522807",
+      },
+      {
+        path = "deps/CUI/docs/images/components/select.png",
+        sha256 = "2072c863dc8c4205d2f22c5e2350d2bf686b1d91bf56484bd24615d74d40b02a",
+      },
+      {
+        path = "deps/CUI/docs/images/components/selection-bar-dark.png",
+        sha256 = "115389a96ad1440a67675225eeb4269d3012792684ff79198593bc498e859a28",
+      },
+      {
+        path = "deps/CUI/docs/images/components/selection-bar.png",
+        sha256 = "0366b13e6cec1bee73a5959fa2828648c78f81cc98fabeb83fa3b7b96936ef47",
+      },
+      {
+        path = "deps/CUI/docs/images/components/shortcut-recorder-dark.png",
+        sha256 = "08dfbae89bc46c6c48296ad83fbfb2619b4f1803aec7ef6cca66b18fcad7e26b",
+      },
+      {
+        path = "deps/CUI/docs/images/components/shortcut-recorder.png",
+        sha256 = "e54b36107daf398ea23f37e4cffa81d7c1e974abfd9922c8872448d49fca3e89",
+      },
+      {
+        path = "deps/CUI/docs/images/components/sidebar-dark.png",
+        sha256 = "8da7a8f6fa1a573a1f66985ca1fae89bade7577b39d47d98f0cc5248aa4296dc",
+      },
+      {
+        path = "deps/CUI/docs/images/components/sidebar.png",
+        sha256 = "7c41ca7e401552dbde768fb9d991a9e50ec4b354cf85fb2bb81bea18a59ac5f1",
+      },
+      {
+        path = "deps/CUI/docs/images/components/slider-dark.png",
+        sha256 = "2eaccf766bfa896bad46d69c51e886ca60eb8d8141e93711d5671c2fa5da1e5d",
+      },
+      {
+        path = "deps/CUI/docs/images/components/slider.png",
+        sha256 = "a30fe132837ef02d40972a5b21738ead864fbdfd6a118f2101bfcc4c77e05c9c",
+      },
+      {
+        path = "deps/CUI/docs/images/components/sources-dark.png",
+        sha256 = "3fa9557a238d01e35b1aace48fcd6f76dca5739b6e138f2d6e489054095be822",
+      },
+      {
+        path = "deps/CUI/docs/images/components/sources.png",
+        sha256 = "ffa5667f37dbae56e7221ae633cac55c8aeab9d509b0353aeb2f10ad9599efb1",
+      },
+      {
+        path = "deps/CUI/docs/images/components/split-button-dark.png",
+        sha256 = "3433c436e11df57b27db2ad216ca52a8b9b71c42f95aeb4b54e095dadbb66ade",
+      },
+      {
+        path = "deps/CUI/docs/images/components/split-button.png",
+        sha256 = "0be2fd80124c12ad70eedec8a39ff9a9cc5ea7a591790909168caeccb55d8317",
+      },
+      {
+        path = "deps/CUI/docs/images/components/stack-trace-dark.png",
+        sha256 = "339249ba1a2028010cc3c22bf17a5d9ea0e9ca1aa6f4456d755fa370fc6ec8a4",
+      },
+      {
+        path = "deps/CUI/docs/images/components/stack-trace.png",
+        sha256 = "7618ac045c96b012ea788bc24df9d2a9c18db80237834249e70a0c84c6ca56b6",
+      },
+      {
+        path = "deps/CUI/docs/images/components/status-bar-dark.png",
+        sha256 = "86403b73eeb248e293919e75e8b65f3d5618e69a8b10a3ed2f450533501e6ec7",
+      },
+      {
+        path = "deps/CUI/docs/images/components/status-bar.png",
+        sha256 = "314696c9c3d8800f6183dc1ff2f229e792e506a1857812f5cd74d23ef4740ce8",
+      },
+      {
+        path = "deps/CUI/docs/images/components/status-spinner-dark.png",
+        sha256 = "d3cba82994b50087c6b39908b0d035f7aca4188bd425015f96283f8f5126f4ab",
+      },
+      {
+        path = "deps/CUI/docs/images/components/status-spinner.png",
+        sha256 = "831993515d025d792888aadc9605a5f07363706596d15addd6533ba5a4c3509d",
+      },
+      {
+        path = "deps/CUI/docs/images/components/status-tag-dark.png",
+        sha256 = "e7522f359be7603dadd2b46157b9e9692c2d42e4593c2c898ead1cd97f3dd769",
+      },
+      {
+        path = "deps/CUI/docs/images/components/status-tag.png",
+        sha256 = "5fe1f73b36539689a084e02f5c4ad761ad8c23a9d63695024d1756157c2a42a6",
+      },
+      {
+        path = "deps/CUI/docs/images/components/step-slider-dark.png",
+        sha256 = "97b780774955c50a1e2b8bbfd3fcc441e52ff6695f0a11375e8ec442215e9907",
+      },
+      {
+        path = "deps/CUI/docs/images/components/step-slider.png",
+        sha256 = "1b10864138b9fccbe2ed3f54bf8de50ac116758a3deb33f780217bd027e6abce",
+      },
+      {
+        path = "deps/CUI/docs/images/components/suggestions-dark.png",
+        sha256 = "3ccd88516896cbec73d4eafc3f2957dbea3b616a0bcdac700c5bb7db7e5a4a9c",
+      },
+      {
+        path = "deps/CUI/docs/images/components/suggestions.png",
+        sha256 = "4766084a82100be6c1d0c05fd8450624679204137fd05da6aab0137b9da40943",
+      },
+      {
+        path = "deps/CUI/docs/images/components/table-dark.png",
+        sha256 = "793f57d598ffe438aaf232e5423a716a5b5b9b1209f9b2e67beeb02e4cf2df48",
+      },
+      {
+        path = "deps/CUI/docs/images/components/table.png",
+        sha256 = "0aafa626797c1a52a817cb640f84678be32be36e3920b77f4d11561032f5e41c",
+      },
+      {
+        path = "deps/CUI/docs/images/components/tabs-dark.png",
+        sha256 = "1e59ce47aa150a9820720cfe22b463ec8202a7f949ea14f37c9eb456da811af6",
+      },
+      {
+        path = "deps/CUI/docs/images/components/tabs.png",
+        sha256 = "97ff9b510bc7ee284955a6b774b30ba9ae20e536ef971a45f2cd657ea04af406",
+      },
+      {
+        path = "deps/CUI/docs/images/components/tag-otp-dark.png",
+        sha256 = "1fc5721769c2803e30c0994a0c15de624aeb8ad39d9ca02cc748d3716cd499dc",
+      },
+      {
+        path = "deps/CUI/docs/images/components/tag-otp.png",
+        sha256 = "b6c809ed1ffe663ccca7f8ef7edad3d8ae38b6bf14a0a1b46dfd65cfc311614e",
+      },
+      {
+        path = "deps/CUI/docs/images/components/terminal-dark.png",
+        sha256 = "3cc25a9bd7b34c0b4e54e15144ce4491602938dd602245261effbf9cb063e262",
+      },
+      {
+        path = "deps/CUI/docs/images/components/terminal.png",
+        sha256 = "922e9bc1632331fffe33a4296c043192eb97b7fab2662e6267f3a0c31fa43c91",
+      },
+      {
+        path = "deps/CUI/docs/images/components/test-explorer-dark.png",
+        sha256 = "4c96b360dd3c0f9c80d7c6b1012e1abb3ef5c806b9a048632ddf59a48aeca240",
+      },
+      {
+        path = "deps/CUI/docs/images/components/test-explorer.png",
+        sha256 = "a68a46317e78d2f9b6b6ef4d714f91c602dbc0f1820ccb12be034397f8b2e223",
+      },
+      {
+        path = "deps/CUI/docs/images/components/text-effects-dark.png",
+        sha256 = "c6e05a60a74104b5c9d44bfedcc9a96ba042beea4b8cbef339d39e22fceba04d",
+      },
+      {
+        path = "deps/CUI/docs/images/components/text-effects.png",
+        sha256 = "d7c32f463e11451628ca459a9ae14aedbda0d3b98ec3793789552b763bb85d92",
+      },
+      {
+        path = "deps/CUI/docs/images/components/textarea.png",
+        sha256 = "44c53abdf8f362c2db39d00ea1049b69489a2a29645dc469e47ee2ba4e5293db",
+      },
+      {
+        path = "deps/CUI/docs/images/components/tiles-dark.png",
+        sha256 = "4223774595f12dd22040bd9238b1a41989046b5181fdaaca28fa29117ccd04ee",
+      },
+      {
+        path = "deps/CUI/docs/images/components/tiles.png",
+        sha256 = "bd610a698542f0a0f27476e9294f1357470e125161e243fa1ed3b1e4b8d18f3c",
+      },
+      {
+        path = "deps/CUI/docs/images/components/time-histogram-dark.png",
+        sha256 = "579f7afe738c057d7ed8d61e92084d35fbb38f24255f97a53bc8ef4e2d4e86b2",
+      },
+      {
+        path = "deps/CUI/docs/images/components/time-histogram.png",
+        sha256 = "103038042803fee750e77832dfa0b690086dea52783ab698ed5351bd91852b83",
+      },
+      {
+        path = "deps/CUI/docs/images/components/time-picker-dark.png",
+        sha256 = "8c6317ea214edb7e4cedeac526e45e6935f980aa6b1a88465ce17dc7530c4632",
+      },
+      {
+        path = "deps/CUI/docs/images/components/time-picker.png",
+        sha256 = "23d75b4a85bb1c3dbdcc592e3609d086e8ee9c70ca481cdbac3729fc3b1557f6",
+      },
+      {
+        path = "deps/CUI/docs/images/components/timeline-dark.png",
+        sha256 = "f09ae1e22febf1f50c431d0f66d826b94a0791f84aa97d7893c4a094de4c5abb",
+      },
+      {
+        path = "deps/CUI/docs/images/components/timeline-editor-dark.png",
+        sha256 = "fd7f977e86d551f3f995a2b4ce287ce26bd01fc5c6eee116df6e94891a615b60",
+      },
+      {
+        path = "deps/CUI/docs/images/components/timeline-editor.png",
+        sha256 = "af6a5d41e8f735f889fba3d1431804e13a6b6189cf209d176c09d8f65c028a2a",
+      },
+      {
+        path = "deps/CUI/docs/images/components/timeline.png",
+        sha256 = "196d07bf950653b751cfc9fa19b371430dd20c510cad3f4409dc0dcaa2612887",
+      },
+      {
+        path = "deps/CUI/docs/images/components/toast-dark.png",
+        sha256 = "67623e777124b2c639c7568b1db12476105308e10a6289792db939f01efe48d3",
+      },
+      {
+        path = "deps/CUI/docs/images/components/toast.png",
+        sha256 = "03c9ba7ce29738cd28c556d1e166852334de4320bf457b6eb70b7353d18df922",
+      },
+      {
+        path = "deps/CUI/docs/images/components/toc-dark.png",
+        sha256 = "757e00145dbbf8cb69cea539cdb618b252227a4e6b26caa9b6e874b8b8eb16b9",
+      },
+      {
+        path = "deps/CUI/docs/images/components/toc.png",
+        sha256 = "0f6139a8e9ac060fba5175ebc3aa1b00cab3574dcb0d95bac5c1310914a98cb2",
+      },
+      {
+        path = "deps/CUI/docs/images/components/toggle-group-dark.png",
+        sha256 = "2eea02ec963eafd46e549a753a912a9f1c6ed748583e405a8ad133a3929e1fc6",
+      },
+      {
+        path = "deps/CUI/docs/images/components/toggle-group.png",
+        sha256 = "2f0633ad3b652625a800eb27c611bc7e8d37783dce84093bec9482f19e52e255",
+      },
+      {
+        path = "deps/CUI/docs/images/components/toggles-dark.png",
+        sha256 = "e0072568cc527043191c8dd6f2f62b5d9d0843bd1b9aadea3f402f0e50072ad6",
+      },
+      {
+        path = "deps/CUI/docs/images/components/toggles.png",
+        sha256 = "d41a10a4c8f2b08a982271d2f6f21e9c1e9b87c6940b51359ad4abdbe1b5cb3b",
+      },
+      {
+        path = "deps/CUI/docs/images/components/toolbar-dark.png",
+        sha256 = "ade45694f9ded03e70d80c8ef6cda2ac3c2da9391ae8fb4cd2a5b59395306e98",
+      },
+      {
+        path = "deps/CUI/docs/images/components/toolbar.png",
+        sha256 = "fdc7f6c6ebb15056cbfb166c1b998111efefad9687e57f3969c71db718e98da4",
+      },
+      {
+        path = "deps/CUI/docs/images/components/tooltip.png",
+        sha256 = "a72cbea24ea1996cc47203f4063372b9d5ca2991d13e5e465bce01a42d80295d",
+      },
+      {
+        path = "deps/CUI/docs/images/components/tour-dark.png",
+        sha256 = "50b607fbb27793a716f61a0e1948592ce9e4781e2c5f7534ff99a4a66507ef20",
+      },
+      {
+        path = "deps/CUI/docs/images/components/tour.png",
+        sha256 = "b9f2b60fb32629b5ae721d17bb97e55a75f57aa4c378638831cf9c6281ecba52",
+      },
+      {
+        path = "deps/CUI/docs/images/components/trace-view-dark.png",
+        sha256 = "d0a04d7bea85b7c8b64a32ac753caff4aaf79d34ae05f061c72deac1ea7e00a8",
+      },
+      {
+        path = "deps/CUI/docs/images/components/trace-view.png",
+        sha256 = "588d37ad7e2664b383ada5a8c68cbcdae7096205063efd9bf2e27847fc48471b",
+      },
+      {
+        path = "deps/CUI/docs/images/components/tree-list.png",
+        sha256 = "0388c79bcb1add066c6caa8530ae1a3f1fe6a49aa5fd77560131e7d431429fdb",
+      },
+      {
+        path = "deps/CUI/docs/images/components/tree-table-dark.png",
+        sha256 = "231cbc0335a5488c678b41d762da77ea0fd6c29ae68dbcab7c08e5821d4d24f1",
+      },
+      {
+        path = "deps/CUI/docs/images/components/tree-table-drag-dark.png",
+        sha256 = "8be01e4358fd1131313968a1ef1eaae0edef55c67538f2f62c29ae6d10376d89",
+      },
+      {
+        path = "deps/CUI/docs/images/components/tree-table-drag.png",
+        sha256 = "4c0fb72ab863f99ff3a6507c26c732353eeddf2fb7d7314b7ad2ec30e02205ad",
+      },
+      {
+        path = "deps/CUI/docs/images/components/tree-table-menu-dark.png",
+        sha256 = "664f66c222530931c0249f18595abeb78d52698512420e8344a63f376c0c54b2",
+      },
+      {
+        path = "deps/CUI/docs/images/components/tree-table-menu.png",
+        sha256 = "5dfbfa61d136d04b38066ee4ec1c791b86fa1acc2db68e28dbbadad6221b4a00",
+      },
+      {
+        path = "deps/CUI/docs/images/components/tree-table.png",
+        sha256 = "96dd85e89e1b44bbfaa9342e03ccfa46b159977630d75ba95a21beeb7be147c1",
+      },
+      {
+        path = "deps/CUI/docs/images/components/treemap-radar-dark.png",
+        sha256 = "0ff3e73b4a9bc6bb7b8b682e65bc7bf7883890827279f705b77b9ba905629f0a",
+      },
+      {
+        path = "deps/CUI/docs/images/components/treemap-radar.png",
+        sha256 = "228edfd34bae252208a8f90c000e151587e2d39bfb0d2b4fb0aa761aa2f09e17",
+      },
+      {
+        path = "deps/CUI/docs/images/components/undo-toast-dark.png",
+        sha256 = "e6930f945db4e94ef5b496a6e6043fa493a1117f8beff7aea2f8f81e3b91d23c",
+      },
+      {
+        path = "deps/CUI/docs/images/components/undo-toast.png",
+        sha256 = "bf1025c53421a36e73460367e81c4278771d311390070ce10f824e946fe8249b",
+      },
+      {
+        path = "deps/CUI/docs/images/components/uptime-dark.png",
+        sha256 = "585ae2409a0bbebe5642c69ba0c15cf48c26e1034ce1c59b48dd9efa2fd2b0d0",
+      },
+      {
+        path = "deps/CUI/docs/images/components/uptime.png",
+        sha256 = "99662ebe7a88006fa92143761a44777ecb91be305e2dbcf5d3fb6341b3555595",
+      },
+      {
+        path = "deps/CUI/docs/images/components/user-menu-dark.png",
+        sha256 = "56a294f2ff13575981df710530fe5217016825215f2f8868ecd33c0688ba6ac1",
+      },
+      {
+        path = "deps/CUI/docs/images/components/user-menu.png",
+        sha256 = "56f22620ca975224b3c19d31e38d6e40125937603e6f36f53ff83234ac1269b7",
+      },
+      {
+        path = "deps/CUI/docs/images/components/veil-dark.png",
+        sha256 = "da9e8cdddcf68491f983d6aa146f40e6a43114982d9d2773ed10c456c26cc6e7",
+      },
+      {
+        path = "deps/CUI/docs/images/components/veil.png",
+        sha256 = "f282d1cccafb33c60626869964cb964ec471508927a8ad217d5334b79d4137ed",
+      },
+      {
+        path = "deps/CUI/docs/images/components/voice-note-dark.png",
+        sha256 = "c85c8a949c3b9bfdd464e4db9d9e12521bc1d6ea0d7defb510cbae26c5a7d7df",
+      },
+      {
+        path = "deps/CUI/docs/images/components/voice-note.png",
+        sha256 = "4c299e13ee7df243c0541f5cbc2723bf108373fa4e8453e914d42d9442bd7339",
+      },
+      {
+        path = "deps/CUI/docs/images/components/voice-orb-dark.png",
+        sha256 = "e91da137a00adb3429fcdeb990bd6423d59e46f4ef5d9e3e9e6327a40ce7b8cc",
+      },
+      {
+        path = "deps/CUI/docs/images/components/voice-orb.png",
+        sha256 = "b5ae3dc1a8b6833efd4968ef284edf6ee225a2602b862a8c15be453041623759",
+      },
+      {
+        path = "deps/CUI/docs/images/components/voice-recorder-dark.png",
+        sha256 = "d0b167929de36726106c72d692066b490de526e873ef8399bad65b758dc5ebc3",
+      },
+      {
+        path = "deps/CUI/docs/images/components/voice-recorder.png",
+        sha256 = "17943498cc5e44a9067aa7e652b45b056210cc4a8f97e2865f0e1f10001d9125",
+      },
+      {
+        path = "deps/CUI/docs/images/components/voice-session-dark.png",
+        sha256 = "9b52a4c827bec3dc136d4004548203a32f3bbb4c6465416a0a41e78a9e05aa1f",
+      },
+      {
+        path = "deps/CUI/docs/images/components/voice-session.png",
+        sha256 = "4379739354668d302f1734ed716b14239fbffc5b83f457dee808462708ae2300",
+      },
+      {
+        path = "deps/CUI/docs/images/components/voice-wave-dark.png",
+        sha256 = "497ae9100d3a8074a7787d7191c1bf08e4caad026ed3ae36bd294a6864001fb6",
+      },
+      {
+        path = "deps/CUI/docs/images/components/voice-wave.png",
+        sha256 = "4d7bf40f52a116fd71ae84d94f9b518eaa418f5c696d149586e05f6d83cdfaaf",
+      },
+      {
+        path = "deps/CUI/docs/images/components/waterfall-dark.png",
+        sha256 = "365624718fc066580f17768bbe564ec1d2bf81ebf9d6c44ed669a213788a42cf",
+      },
+      {
+        path = "deps/CUI/docs/images/components/waterfall.png",
+        sha256 = "a8f972313773f5348371c0c9ec811d45019262521e8b6b2c95726cd5df51abab",
+      },
+      {
+        path = "deps/CUI/docs/images/components/week-calendar-dark.png",
+        sha256 = "9120b6f3334b47665db3ac1195337a6c1306e39a2e8298bf9f0939078f7ec429",
+      },
+      {
+        path = "deps/CUI/docs/images/components/week-calendar.png",
+        sha256 = "9fd10b760c3b7728828b0e4ccd59aedd33c5428ec5368872815f19f93908a4b2",
+      },
+      {
+        path = "deps/CUI/docs/images/components/wheels-dark.png",
+        sha256 = "ce7af2ce6aeb4074484a3a805efd070f796a09532ae837fba4ef4e84642c3b74",
+      },
+      {
+        path = "deps/CUI/docs/images/components/wheels.png",
+        sha256 = "b6f6cabb16945a6dd7d607e1e722350e8d15c6eca8fe5c420aafaecc324eb2b8",
+      },
+      {
+        path = "deps/CUI/docs/images/overview-green-dark.png",
+        sha256 = "c0e1b369628efadb923c6c9ede012869b4109d17fcc66598dc5638d5324b789f",
+      },
+      {
+        path = "deps/CUI/docs/images/overview-light.png",
+        sha256 = "1e060a6837be07af549a4bf503d6e6c95f159d28831feb6933a88f4533b1f167",
+      },
+      {
+        path = "deps/CUI/docs/images/rtl/layout-after-dark.png",
+        sha256 = "3e48a5536ffd715e73ae962cafcfbdf8fecfe50e6bbaa95ada170dcefa8c93a5",
+      },
+      {
+        path = "deps/CUI/docs/images/rtl/layout-after-light.png",
+        sha256 = "c6cb2cc93bdcf896534aefaaf5f9b85868a2a9605b0308d05f91430baf67efae",
+      },
+      {
+        path = "deps/CUI/docs/images/rtl/layout-before-dark.png",
+        sha256 = "d080df526370b4d9baa72b1cece8b35425eca5b1dad1bb37e25e769ed60e49f9",
+      },
+      {
+        path = "deps/CUI/docs/images/rtl/layout-before-light.png",
+        sha256 = "8b6cf53e85b19f6679dc102a41173a0a97f8ddde6b5df264a6723414a16553b3",
+      },
+      {
+        path = "deps/CUI/docs/images/rtl/text-after-dark.png",
+        sha256 = "03e91c7fae2962f66fa55347ef42fd9836d72b50615d5000a80b0c9435360977",
+      },
+      {
+        path = "deps/CUI/docs/images/rtl/text-after-light.png",
+        sha256 = "afe825e514c22964a9f0611164ccb225f325ab3809e586893363a5fe585e798d",
+      },
+      {
+        path = "deps/CUI/docs/images/rtl/text-before-dark.png",
+        sha256 = "13b807a093643ddaecece66d3a6c5a2830e2b09b43affdf1e3d30e2b7c6a53a2",
+      },
+      {
+        path = "deps/CUI/docs/images/rtl/text-before-light.png",
+        sha256 = "1bba18dbb0e93b7b6e1ed74a253b92855371a471ea7259a02dfac305e49261e8",
+      },
+      {
+        path = "deps/CUI/docs/images/showcase/accents-dark.png",
+        sha256 = "97bcd287ed3ba2b6bfb92653a51a0a370f032de45707df84b023b5f6fd875257",
+      },
+      {
+        path = "deps/CUI/docs/images/showcase/accents.png",
+        sha256 = "1be9798d4e2f65798cc14f93faddadee7628ca221362e08fc2f5edd0632f9e6d",
+      },
+      {
+        path = "deps/CUI/docs/images/showcase/assistant.png",
+        sha256 = "12c6179454948fe6026c345ce679d2ee3ddea3de295f3d5bda10b2be30ca6c0b",
+      },
+      {
+        path = "deps/CUI/docs/images/showcase/components-dark.png",
+        sha256 = "cf4b61249a13aa8a942c7efad89882d7ef8ac89194e0d852ba870971d39ea567",
+      },
+      {
+        path = "deps/CUI/docs/images/showcase/components-pro-dark.png",
+        sha256 = "98d93925f3f219e26d4fa766ed67c79ee5b634a103b25fab76b3558cbff13bb3",
+      },
+      {
+        path = "deps/CUI/docs/images/showcase/components-pro.png",
+        sha256 = "f832a0694d2eaed5bffb2e5469c19cc04a9c5050488f04ba8d10c92bf112d8a2",
+      },
+      {
+        path = "deps/CUI/docs/images/showcase/components.png",
+        sha256 = "3c4afe91bd9653ff7e18ae71163585e459ece80ecd12b7afd55abd69e2938189",
+      },
+      {
+        path = "deps/CUI/docs/images/showcase/dashboard-dark.png",
+        sha256 = "0542e75d48542e6a85ad79e3e5781f75f96d8065d65c3718adc5cc076b4f61db",
+      },
+      {
+        path = "deps/CUI/docs/images/showcase/finance.png",
+        sha256 = "45529de4265d712c4e13c6c330dfe6631c3a13d3c3dfc30163a05a612b799ff4",
+      },
+      {
+        path = "deps/CUI/docs/images/showcase/hello-dark.png",
+        sha256 = "a4ff1000e2fe19c0ce6c8bfef20bb179d80766477708f253f5f3e4d3c066d52b",
+      },
+      {
+        path = "deps/CUI/docs/images/showcase/hero-ai-dark.png",
+        sha256 = "4b545fed2747b69fc1106eb7dae6559e76f5424600a41692d6761788fb5c8a94",
+      },
+      {
+        path = "deps/CUI/docs/images/showcase/hero-board.png",
+        sha256 = "c4b1f88caa100c27bb3792eca000bf1254de2983b47d3b822c3fe001dbd3e79a",
+      },
+      {
+        path = "deps/CUI/docs/images/showcase/hero-charts.png",
+        sha256 = "5d65d611e4b160aa1af4ca1cf2103002304a5cf640325fd9eb244f7964ccc3a2",
+      },
+      {
+        path = "deps/CUI/docs/images/showcase/hero-data.png",
+        sha256 = "e731e221b884300e44adacac3b731a2c78e4c070e28f95e58a6c088796073f20",
+      },
+      {
+        path = "deps/CUI/docs/images/showcase/hero-desk-dark.png",
+        sha256 = "db2ae4651ae8e6aba41b5935b795d4c2518e177503cbd540a7c9dd2e3fdc851f",
+      },
+      {
+        path = "deps/CUI/docs/images/showcase/hero-effects-dark.png",
+        sha256 = "a9f0e5e34b99d6d8eba2c4728fac95875363231a867add1357a0dc75caa2ca58",
+      },
+      {
+        path = "deps/CUI/docs/images/showcase/hero-palette-dark.png",
+        sha256 = "c23b0e9fbe3a5698eaa5156dff9e4b308ffaff0fa96476f877bda0a4877fb76e",
+      },
+      {
+        path = "deps/CUI/docs/images/showcase/hero-pick-dark.png",
+        sha256 = "0368acd5c5bb130c74d5dcf4bbea5977349c5c3f9438585bc3f25062e0b4b641",
+      },
+      {
+        path = "deps/CUI/docs/images/showcase/hero-plan-dark.png",
+        sha256 = "f664da0657cb2caa0f82f0bd6829bb484fc2c51a14f3eed8bff772c15712030c",
+      },
+      {
+        path = "deps/CUI/docs/images/showcase/hero-social-dark.png",
+        sha256 = "53fd5a1122e08ea0270e2ed45eb642b06664a9b7a7487663e82bbddc0b38f8f9",
+      },
+      {
+        path = "deps/CUI/docs/images/showcase/mail-dark.png",
+        sha256 = "833b8489d8bfe5284f5102d55f4a7efcbc7f6aa24ce45232aecaceb4252a3e16",
+      },
+      {
+        path = "deps/CUI/docs/images/showcase/music.png",
+        sha256 = "2ca27a2c46a78fa326c9c25b0bd4b7b9e6376045a25aa05253f0863de305b167",
+      },
+      {
+        path = "deps/CUI/docs/images/showcase/notes-dark.png",
+        sha256 = "b874c1e33d1e0acd1739e3d9364b0720707a1ac5d95030246b0682bedabf5063",
+      },
+      {
+        path = "deps/CUI/docs/images/showcase/settings-dark.png",
+        sha256 = "c40b7591bf1960c5333ceb8028cf245abb6f8ec3e93f6e6115ad7233d7468825",
+      },
+      {
+        path = "deps/CUI/docs/images/showcase/tracker.png",
+        sha256 = "d497a7ad102ea7a2d3501d4547800c9d53c129c0f78e40f929fabcb49ef84ae1",
+      },
+      {
+        path = "deps/CUI/docs/images/tutorial-todo-dark.png",
+        sha256 = "b533de1feb96e81f3ec88bb06ae3205bc412c3e968f9a24ffa44b582150e4b46",
+      },
+      {
+        path = "deps/CUI/docs/images/tutorial-todo.png",
+        sha256 = "fa9d4e080cec3dd741be249b00442079076e91624934c1b3d3618e60b94dbd5f",
+      },
+      {
+        path = "deps/CUI/docs/integration.md",
+        sha256 = "df6cd3e9c0703945b7d07adbd9c2ffed2f6d7ac3363590723b8fde08cf01efd3",
+      },
+      {
+        path = "deps/CUI/docs/layout.md",
+        sha256 = "f7c0b1f897c657a252eb1aa581346d96d73ebdcc9d5bbd231c0fb186661eaab3",
+      },
+      {
+        path = "deps/CUI/docs/performance-experiments.md",
+        sha256 = "44f2209cba7838b0240ecf339507385670d696faf49f556ae8c41462cbf67129",
+      },
+      {
+        path = "deps/CUI/docs/performance.md",
+        sha256 = "4a8ccff9383389a50f50c478cd19deec4fb22b734276017a3a79bea03c1225c5",
+      },
+      {
+        path = "deps/CUI/docs/platform.md",
+        sha256 = "5dbae1cdb460d42af747e83c8b2859a4c584ce7b34852015a24cb355e6689877",
+      },
+      {
+        path = "deps/CUI/docs/recipes.md",
+        sha256 = "38fb5946e5848e2c0fe53a3cf987df4968bd453bf5923a872909b1e866997c9f",
+      },
+      {
+        path = "deps/CUI/docs/rendering.md",
+        sha256 = "d4d61c8bbff5938d8ee6ca6165c4f0bd35d8392e0670317ce27ff041df58cce1",
+      },
+      {
+        path = "deps/CUI/docs/theming.md",
+        sha256 = "5926b73b555c76ee4103a5cc037e08f16b7bac2fa2818f7a13383e8dd83cdd24",
+      },
+      {
+        path = "deps/CUI/docs/tutorial.md",
+        sha256 = "8fa904b1bd551b9f63b14363726cb916a1e0ee3de8ef81cb3e516c78ae9edb66",
+      },
+      {
         path = "deps/CUI/include/cui/cui.h",
         sha256 = "d238107b3340ae3d614012ecd0fe673c22d6e5f497652a9276a56501e12593cc",
       },
@@ -396,6 +1924,7 @@ return {
       "include/**",
       "src/**",
       "third_party/**",
+      "docs/**",
     },
     url = "https://github.com/yappologistic/CUI.git",
   },
