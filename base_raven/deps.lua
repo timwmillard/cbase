@@ -23,6 +23,7 @@ return {
             'web/CMakeLists.txt',
             'web/include/**',
             'web/src/**',
+            'docs/**',
         },
     },
     {

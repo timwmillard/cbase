@@ -57,6 +57,210 @@ return {
         sha256 = "7f2761247e39e3930c1d2e9441d36d52f2e6e8868d454780bfad56973591e8b0",
       },
       {
+        path = "deps/Raven/docs/.assetsignore",
+        sha256 = "7797233dd9b445fbdf30969b25ef7165857cc23e70d357051ef0ff537b5d5f38",
+      },
+      {
+        path = "deps/Raven/docs/.gitignore",
+        sha256 = "4db95fd40e3ea1e938e8496037532b3c21f882ca5711d273eb05716725f50cf7",
+      },
+      {
+        path = "deps/Raven/docs/ARCHITECTURE.md",
+        sha256 = "5d87777e93bfd8c716c54fabb1c6414ee2bbdad852639d35ce0ae70a5f53fd48",
+      },
+      {
+        path = "deps/Raven/docs/METAL_BACKEND.md",
+        sha256 = "e8ec5db095694c68123637448e56278faadad7014d1c73ab0c4d756a93b42ca2",
+      },
+      {
+        path = "deps/Raven/docs/SCRIPT.md",
+        sha256 = "6ea1bdac956e11af9e3edb4adb85a68a80d5bbc07822b8d58676a24a3018f78c",
+      },
+      {
+        path = "deps/Raven/docs/THEMES.md",
+        sha256 = "7ef95387b30e2bccef7b8537fd1e69aa5448d946c318a5ead532ae993896de8c",
+      },
+      {
+        path = "deps/Raven/docs/WEB.md",
+        sha256 = "90fbb17bacdc8f0ea3ce3eb71c9fda83339e47b784f7c4ec92a065cfed9a1a53",
+      },
+      {
+        path = "deps/Raven/docs/XML.md",
+        sha256 = "6e42b843ed8615023f92cc67d6ec6c8f4dd06e9285189c27d1efb34d280bfcee",
+      },
+      {
+        path = "deps/Raven/docs/bindings.html",
+        sha256 = "c84d96e9a48aa300c8029f96e1096c6d63391be1ee63c928c6d436a5fea17800",
+      },
+      {
+        path = "deps/Raven/docs/designer.html",
+        sha256 = "ea93e05daf90dd8aeb63c17aa77d69605ea891e5f68c98e30b435641b958d450",
+      },
+      {
+        path = "deps/Raven/docs/device-services.md",
+        sha256 = "15a4bf91831486f9286479e8819a6ca377392d9d0d58236d60e931dd8b822f58",
+      },
+      {
+        path = "deps/Raven/docs/docs.css",
+        sha256 = "e895e35aeeafd2c828f335c9127a5f26653e3ae49ee5f69559cfd94d32d33892",
+      },
+      {
+        path = "deps/Raven/docs/docs.js",
+        sha256 = "b08b5ad6c991ad85d055755a1d10f60c98501fff855809dcbc9f4def7f2718f3",
+      },
+      {
+        path = "deps/Raven/docs/emscripten.md",
+        sha256 = "61e9feeb231928ee85704deddf3d729e85c9e43628bc04d86d7a73b4f962b17d",
+      },
+      {
+        path = "deps/Raven/docs/google8f0bdf403ce69cad.html",
+        sha256 = "193cb515c59aadc8e0a4bde15bce8ab1acba6a4adf1333e43ab7ab7a56a49385",
+      },
+      {
+        path = "deps/Raven/docs/guide.html",
+        sha256 = "938a7f681c4adccc6280a4802fcdd65244ef596ee180747995e93a3c871dc178",
+      },
+      {
+        path = "deps/Raven/docs/images/animations.png",
+        sha256 = "83a64d4793114b775d6e9c1a7929c43794fb82237691c5e72de45e5cbad6773e",
+      },
+      {
+        path = "deps/Raven/docs/images/bevy_editor_viewport.png",
+        sha256 = "eabd7173c881d1679fa31e1af8bca9776adbc9aacf6107c6143bbb555637bbe2",
+      },
+      {
+        path = "deps/Raven/docs/images/browser.png",
+        sha256 = "aeaa3b345c5edcb7fcb8d276b8e9354c2373012d40cc320b1e5ed11b5ff7dfc8",
+      },
+      {
+        path = "deps/Raven/docs/images/components.png",
+        sha256 = "522a38c3fd3831532ae5dfc315aea56928f538c6620b0bb034f36de628665b62",
+      },
+      {
+        path = "deps/Raven/docs/images/designer.png",
+        sha256 = "81fada7e17f80614cf5d5376a5ffc6201fcad673dac069ab127725300ac7ca3b",
+      },
+      {
+        path = "deps/Raven/docs/images/diff_view.png",
+        sha256 = "fc554aef3b3d7bd10eedccffcf19a26373327d0d5736dbae1a7db3534c432531",
+      },
+      {
+        path = "deps/Raven/docs/images/editor.png",
+        sha256 = "859d25a72108198ff10c45aa09215b64f1afc20da12a22bdc61c3b6b823eff9f",
+      },
+      {
+        path = "deps/Raven/docs/images/glass.png",
+        sha256 = "5d567b6c27dd21a0cf78c22d164a1a2aab89b08c0632fca32b85ec56a73b240d",
+      },
+      {
+        path = "deps/Raven/docs/images/glass_light.png",
+        sha256 = "d242ec2acdd4221318e19e74409897f6e8da61cf0f9dadc491d138eb01abdf44",
+      },
+      {
+        path = "deps/Raven/docs/images/golden_diff.png",
+        sha256 = "54e7671a9ff4979799ecc4d9ad0f03ad5d1917d8d4f1f3cd4463747084043909",
+      },
+      {
+        path = "deps/Raven/docs/images/headless_music.png",
+        sha256 = "61ec5d97f1e95f7fac88be5413124e342bd7b89dd9d8c69077836ac757798573",
+      },
+      {
+        path = "deps/Raven/docs/images/icons.png",
+        sha256 = "e58074e9b360d554ece9ae751de7eeba7734004f4ccba485754f84e8f766682c",
+      },
+      {
+        path = "deps/Raven/docs/images/logo-black.ico",
+        sha256 = "f6440b44aa990e32b134e2ea23cb297fba66a9d496d87783c9c9e47247bdec54",
+      },
+      {
+        path = "deps/Raven/docs/images/logo-black.png",
+        sha256 = "a07018633795156beda2fa793a2bfadce9e832e7258d91f408b76608179618b6",
+      },
+      {
+        path = "deps/Raven/docs/images/logo-com.ico",
+        sha256 = "4dac335c85ac80f87a0b67ea6b43ba3e05d504a4dfbae38d7d2f4b48c71f1586",
+      },
+      {
+        path = "deps/Raven/docs/images/logo-com.png",
+        sha256 = "ed5aa46e9bcf7a81ec630f46ce7f66404125cf0d2a9aa8e7e19f8838293ed93b",
+      },
+      {
+        path = "deps/Raven/docs/images/logo-white.png",
+        sha256 = "743488d07e4334027dd9b2759925f7ce78c603807985c83f54f8f36e4dfdefc2",
+      },
+      {
+        path = "deps/Raven/docs/images/notepad.png",
+        sha256 = "16230b658e7f1baee804fc0d72dd83184991068447767b7d84f7a8e8be4d3c6f",
+      },
+      {
+        path = "deps/Raven/docs/images/overlay.png",
+        sha256 = "57fdaacbe5c23a5dd269ecafa8ce136815366d0cfa3175d0ee5184ad50ec5d5c",
+      },
+      {
+        path = "deps/Raven/docs/images/splash-com-white.png",
+        sha256 = "14aec45d90ac81b9e46ad42adf3187ebf87d84b4026e86727e26f426ec698e44",
+      },
+      {
+        path = "deps/Raven/docs/images/splash-com.png",
+        sha256 = "b1833fc7a2a1b831dd50093202004f42a8353cec5a9d21864923050d08356fa2",
+      },
+      {
+        path = "deps/Raven/docs/images/splash-transparent.png",
+        sha256 = "b7df6ab4f7c546e109e78e61ea3e9de08d3e2357808501f3170ab91461976712",
+      },
+      {
+        path = "deps/Raven/docs/images/studio.png",
+        sha256 = "4d67ce62605f01f179396ee84ff773211ae01badd504ebaca5e9a9467fc1dac1",
+      },
+      {
+        path = "deps/Raven/docs/images/studio_glass.png",
+        sha256 = "5c73fe6684e3f07cb10f4843550f17e784fc8262885451759ae320fccf939d4c",
+      },
+      {
+        path = "deps/Raven/docs/images/system_web_view.png",
+        sha256 = "14703300928cda6a8d1e8abd77f0e5aa40c12e1eac5382f0ce50a33d925d2a49",
+      },
+      {
+        path = "deps/Raven/docs/images/themes.png",
+        sha256 = "dc1472e6f449707e180fca06d8df5b379995041f9b26afb005439a41a67a9c16",
+      },
+      {
+        path = "deps/Raven/docs/images/viewport_vulkan.png",
+        sha256 = "09062d40473429006aee94e44a0bf1de32dfe5c7540a325add9ba92450bdcb95",
+      },
+      {
+        path = "deps/Raven/docs/images/workspace.png",
+        sha256 = "a2e51acf8be57259c7433aaea59d7079ee330bfaf2f420177e09380dbcc84774",
+      },
+      {
+        path = "deps/Raven/docs/index.html",
+        sha256 = "e1b263f6d7f9cc3df762c890f1d444365569f317777577a71b89752b063abadb",
+      },
+      {
+        path = "deps/Raven/docs/logo-black-192.png",
+        sha256 = "9bcdf4577019688e6b75a7808c1a9644fe1f375a903750c206c2abfd26179713",
+      },
+      {
+        path = "deps/Raven/docs/logo-com-192.png",
+        sha256 = "ed5aa46e9bcf7a81ec630f46ce7f66404125cf0d2a9aa8e7e19f8838293ed93b",
+      },
+      {
+        path = "deps/Raven/docs/logo-white-192.png",
+        sha256 = "e0b9c32e6007eed5f2856bc183b1c2371d060de4026e24966c07f4c64db0d710",
+      },
+      {
+        path = "deps/Raven/docs/qt-to-raven.html",
+        sha256 = "b4f430faec0bc293e4820383ef0fccb2a83fe4d086e2aa0a0fe5ffa1bd6b720b",
+      },
+      {
+        path = "deps/Raven/docs/reference.html",
+        sha256 = "3d0b35410a38aa26647075d4e46492a2d68152d74642bfc08ee9251f4991241c",
+      },
+      {
+        path = "deps/Raven/docs/xml.html",
+        sha256 = "6411946b0d7333aba3e31808fe6c1330b1771e9ca22840552ee6dd09319a5466",
+      },
+      {
         path = "deps/Raven/include/Raven.h",
         sha256 = "ec8319abd8e835e7333b5e44c8242e9f3174f51f52480b41b25e80de4b321dca",
       },
@@ -1636,6 +1840,7 @@ return {
       "web/CMakeLists.txt",
       "web/include/**",
       "web/src/**",
+      "docs/**",
     },
     url = "https://github.com/oscar-soirey/Raven.git",
   },
