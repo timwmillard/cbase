@@ -7,28 +7,28 @@
  * No I/O and no channel state: the app owns refs, joining and the
  * heartbeat (a "heartbeat" event on topic "phoenix" every ~30 s).
  *
- * Single file, stb-style. Needs json.h. In exactly one C file:
+ * Single file, stb-style. Needs json.h and base.h. In exactly one C file:
  *
  *    #define JSON_IMPLEMENTATION
  *    #define PHX_JSON_IMPLEMENTATION
  *    #include "phx_json.h"
  *
- * Receiving, e.g. in a websocket message handler:
+ * Receiving, e.g. in a websocket message handler, into a scratch arena:
  *
  *    phx_msg m;
- *    if (phx_parse(data, len, &m)) {
- *       if (strcmp(m.event, "phx_reply") == 0 &&
- *           strcmp(phx_reply_status(&m), "ok") == 0)
- *          ... json_get(phx_reply_response(&m), "token") ...
- *       phx_msg_free(&m);
- *    }
+ *    arena_temp t = arena_temp_begin(&scratch);
+ *    if (phx_parse(&scratch, string_view_bytes(data, len), &m) &&
+ *        string_eq(m.event, S("phx_reply")) &&
+ *        string_eq(phx_reply_status(&m), S("ok")))
+ *       ... json_get(phx_reply_response(&m), S("token")) ...
+ *    arena_temp_end(t);
  *
  * Sending:
  *
- *    json_buf b = {0};
- *    phx_write(&b, "1", "1", "room:lobby", "phx_join", "{}");
- *    if (!b.failed) websocket_send_text(w, b.data, b.len);
- *    json_buf_free(&b);
+ *    string_builder sb = sb_init(&scratch);
+ *    phx_write(&sb, S("1"), S("1"), S("room:lobby"), S("phx_join"), S("{}"));
+ *    string frame = sb_string(&sb);
+ *    websocket_send_text(w, frame.data, frame.len);
  */
 
 #ifndef PHX_JSON_H
@@ -37,30 +37,26 @@
 #include "json.h"
 
 typedef struct {
-   const char *join_ref; // "" when null
-   const char *ref;      // "" when null
-   const char *topic;
-   const char *event;
-   const json *payload; // an object, never NULL after a successful parse
-   json *root;          // owns all of the above
+   string join_ref; // empty when null
+   string ref;      // empty when null
+   string topic;
+   string event;
+   json *payload; // an object, never NULL after a successful parse
 } phx_msg;
 
-// Parses one frame. False (and nothing to free) if it isn't a 5-element
-// array with string topic and event and an object payload. On success free
-// it with phx_msg_free.
-bool phx_parse(const char *text, size_t len, phx_msg *out);
-void phx_msg_free(phx_msg *m);
+// Parses one frame into a. False if it isn't a 5-element array with string
+// topic and event and an object payload.
+bool phx_parse(arena *a, string text, phx_msg *out);
 
-// Appends a frame to b. join_ref and ref may be NULL or "" for null. payload
-// is raw JSON (an object) written as is; NULL or "" for {}. False if b
-// failed (out of memory).
-bool phx_write(json_buf *b, const char *join_ref, const char *ref,
-               const char *topic, const char *event, const char *payload);
+// Appends a frame to sb. join_ref and ref may be empty for null. payload is
+// raw JSON (an object), written as is; empty for {}.
+void phx_write(string_builder *sb, string join_ref, string ref, string topic,
+               string event, string payload);
 
-// For a phx_reply: payload.status ("ok" / "error", "" if missing) and
+// For a phx_reply: payload.status ("ok" / "error", empty if missing) and
 // payload.response (NULL if missing).
-const char *phx_reply_status(const phx_msg *m);
-const json *phx_reply_response(const phx_msg *m);
+string phx_reply_status(const phx_msg *m);
+json *phx_reply_response(const phx_msg *m);
 
 #endif // PHX_JSON_H
 
@@ -68,71 +64,57 @@ const json *phx_reply_response(const phx_msg *m);
 #ifndef PHX_JSON_IMPLEMENTED
 #define PHX_JSON_IMPLEMENTED
 
-#include <string.h>
-
-static const char *phx_ref_(const json *j) {
-   return j && j->type == JSON_STRING ? j->str : "";
+static string phx_ref_(const json *j) {
+   return j && j->type == JSON_STRING ? j->str : (string){0};
 }
 
-bool phx_parse(const char *text, size_t len, phx_msg *out) {
-   memset(out, 0, sizeof(*out));
-   json *j = json_parse(text, len);
-   if (!j || j->type != JSON_ARRAY || j->len != 5) {
-      json_free(j);
+bool phx_parse(arena *a, string text, phx_msg *out) {
+   json *j = json_parse(a, text);
+   if (!j || j->type != JSON_ARRAY || j->len != 5)
       return false;
-   }
-   const json *topic = json_at(j, 2), *event = json_at(j, 3),
-              *payload = json_at(j, 4);
+   json *topic = json_at(j, 2), *event = json_at(j, 3),
+        *payload = json_at(j, 4);
    if (topic->type != JSON_STRING || event->type != JSON_STRING ||
-       payload->type != JSON_OBJECT) {
-      json_free(j);
+       payload->type != JSON_OBJECT)
       return false;
-   }
    *out = (phx_msg){
        .join_ref = phx_ref_(json_at(j, 0)),
        .ref = phx_ref_(json_at(j, 1)),
        .topic = topic->str,
        .event = event->str,
        .payload = payload,
-       .root = j,
    };
    return true;
 }
 
-void phx_msg_free(phx_msg *m) {
-   json_free(m->root);
-   memset(m, 0, sizeof(*m));
-}
-
-static void phx_write_ref_(json_buf *b, const char *ref) {
-   if (ref && ref[0])
-      json_buf_string(b, ref, strlen(ref));
+static void phx_write_ref_(string_builder *sb, string ref) {
+   if (ref.len)
+      json_write_string(sb, ref);
    else
-      json_buf_raw(b, "null");
+      sb_append(sb, S("null"));
 }
 
-bool phx_write(json_buf *b, const char *join_ref, const char *ref,
-               const char *topic, const char *event, const char *payload) {
-   json_buf_raw(b, "[");
-   phx_write_ref_(b, join_ref);
-   json_buf_raw(b, ",");
-   phx_write_ref_(b, ref);
-   json_buf_raw(b, ",");
-   json_buf_string(b, topic, strlen(topic));
-   json_buf_raw(b, ",");
-   json_buf_string(b, event, strlen(event));
-   json_buf_raw(b, ",");
-   json_buf_raw(b, payload && payload[0] ? payload : "{}");
-   json_buf_raw(b, "]");
-   return !b->failed;
+void phx_write(string_builder *sb, string join_ref, string ref, string topic,
+               string event, string payload) {
+   sb_push(sb, '[');
+   phx_write_ref_(sb, join_ref);
+   sb_push(sb, ',');
+   phx_write_ref_(sb, ref);
+   sb_push(sb, ',');
+   json_write_string(sb, topic);
+   sb_push(sb, ',');
+   json_write_string(sb, event);
+   sb_push(sb, ',');
+   sb_append(sb, payload.len ? payload : S("{}"));
+   sb_push(sb, ']');
 }
 
-const char *phx_reply_status(const phx_msg *m) {
-   return json_str(json_get(m->payload, "status"));
+string phx_reply_status(const phx_msg *m) {
+   return json_str(json_get(m->payload, S("status")));
 }
 
-const json *phx_reply_response(const phx_msg *m) {
-   return json_get(m->payload, "response");
+json *phx_reply_response(const phx_msg *m) {
+   return json_get(m->payload, S("response"));
 }
 
 #endif // PHX_JSON_IMPLEMENTED

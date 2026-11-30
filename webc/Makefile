@@ -38,13 +38,14 @@ TLS_PROGS = $(BUILD)/tls_test $(if $(UNIX_PROGS),$(BUILD)/tls_test_unix)
 .PHONY: all test native-test tsan asan check-live clean
 all: $(PROGS) $(TLS_PROGS)
 
-$(BUILD)/json_test: tests/json_test.c tests/test.h json.h
+# json.h and phx_json.h are on base.h (../lib).
+$(BUILD)/json_test: tests/json_test.c tests/test.h json.h ../lib/base.h
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(SAN) $< -o $@ -lm
+	$(CC) $(CFLAGS) -I../lib $(SAN) $< -o $@ -lm
 
-$(BUILD)/phx_test: tests/phx_test.c tests/test.h phx_json.h json.h
+$(BUILD)/phx_test: tests/phx_test.c tests/test.h phx_json.h json.h ../lib/base.h
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(SAN) $< -o $@ -lm
+	$(CC) $(CFLAGS) -I../lib $(SAN) $< -o $@ -lm
 
 $(BUILD)/mailbox_test: tests/mailbox_test.c tests/test.h webc_mailbox.h
 	@mkdir -p $(BUILD)

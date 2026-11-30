@@ -127,16 +127,15 @@ Instead:
 
 ## Single-file companions
 
-- [x] `json.h`, ported from wobble's `json.c` without `base.h`: a
-      malloc'd tree freed with `json_free`, `const char *` + length strings,
-      `json_get` / `json_at` / `json_str` / `json_num` / `json_int` /
-      `json_bool` that chain through NULL, and a `json_buf` writer.
+- [x] `json.h`, wobble's `json.c` on `base.h`: the tree in an arena,
+      `string` slices, `json_get` / `json_at` / `json_str` / `json_num` /
+      `json_int` / `json_bool` that chain through NULL, and
+      `json_write_string` / `json_write_number` into a `string_builder`.
       Numbers are locale-independent (wobble's used `strtod` as is).
-- [x] `phx_json.h`, ported from wobble's `phx.c`: `phx_parse` /
-      `phx_msg_free`, `phx_write` into a `json_buf`, reply status/response.
+- [x] `phx_json.h`, wobble's `phx.c`: `phx_parse` into an arena,
+      `phx_write` into a `string_builder`, reply status/response.
 - [x] Tests in `webc/tests/` (json, phx, mailbox under threads).
-- [ ] Port wobble from its own `json.c` / `phx.c` to these (or keep a thin
-      `base.h` adapter there if the arena/`string` style is preferred).
+- [x] Port wobble from its own `json.c` / `phx.c` to these.
 - [ ] `json`: decide whether a strict mode is worth it (today leading zeros
       such as `01` are accepted, as in wobble).
 

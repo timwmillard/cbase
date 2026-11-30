@@ -1,30 +1,34 @@
 /* json.h — a small JSON parser and writer for API responses and
- * WebSocket messages. Objects, arrays, strings (escapes and \u surrogates),
- * numbers, true / false / null. No dependencies beyond libc.
+ * WebSocket messages, on base.h: the tree is built in an arena and strings
+ * are `string` slices. Objects, arrays, strings (escapes and \u
+ * surrogates), numbers, true / false / null.
  *
- * Single file, stb-style. In exactly one C file:
+ * Single file, stb-style. Needs base.h (lib/base.h). In exactly one C file:
  *
  *    #define JSON_IMPLEMENTATION
  *    #include "json.h"
  *
- * Reading:
+ * (and BASE_IMPLEMENTATION in one C file, for base.h itself).
  *
- *    json *root = json_parse(text, len);
+ * Reading, e.g. into a scratch arena dropped after the message:
+ *
+ *    arena_temp t = arena_temp_begin(&scratch);
+ *    json *root = json_parse(&scratch, text);
  *    if (root) {
- *       const json *err = json_get(root, "error");
- *       const char *msg = json_str(json_get(err, "message"));
- *       double n = json_num(json_at(json_get(root, "items"), 0), 0);
- *       json_free(root);
+ *       string msg = json_str(json_get(json_get(root, S("error")),
+ *                                      S("message")));
+ *       f64 n = json_num(json_at(json_get(root, S("items")), 0), 0);
  *    }
+ *    arena_temp_end(t);
  *
- * Writing, into a growable buffer (zero-initialise it):
+ * Writing, into a string_builder:
  *
- *    json_buf b = {0};
- *    json_buf_raw(&b, "{\"name\":");
- *    json_buf_string(&b, name, strlen(name));
- *    json_buf_raw(&b, "}");
- *    if (!b.failed) websocket_send_text(w, b.data, b.len);
- *    json_buf_free(&b);
+ *    string_builder sb = sb_init(&scratch);
+ *    sb_append(&sb, S("{\"name\":"));
+ *    json_write_string(&sb, name);
+ *    sb_push(&sb, '}');
+ *    string out = sb_string(&sb);
+ *    websocket_send_text(w, out.data, out.len);
  *
  * Numbers are read and written with '.' whatever the C locale is.
  */
@@ -32,8 +36,7 @@
 #ifndef JSON_H
 #define JSON_H
 
-#include <stdbool.h>
-#include <stddef.h>
+#include "base.h"
 
 typedef enum {
    JSON_NULL,
@@ -47,57 +50,40 @@ typedef enum {
 typedef struct json json;
 struct json {
    json_type type;
-   bool boolean;  // JSON_BOOL
-   double number; // JSON_NUMBER
-   char *str;     // JSON_STRING: decoded UTF-8, NUL-terminated (never NULL)
-   size_t str_len;
-   json *items; // JSON_ARRAY items, JSON_OBJECT values
-   json *keys;  // JSON_OBJECT keys, each a JSON_STRING
-   size_t len;  // number of items (and keys)
+   bool boolean; // JSON_BOOL
+   f64 number;   // JSON_NUMBER
+   string str;   // JSON_STRING, decoded to UTF-8
+   json *items;  // JSON_ARRAY items, JSON_OBJECT values
+   string *keys; // JSON_OBJECT keys, decoded
+   usize len;    // number of items (and keys)
 };
 
-// Parses all of text (len bytes, need not be NUL-terminated). NULL if it
-// isn't valid JSON, nests deeper than 64, or memory runs out. The tree owns
-// copies of everything; free it with json_free.
-json *json_parse(const char *text, size_t len);
-void json_free(json *root);
+// Parses all of text. NULL if it isn't valid JSON or nests deeper than 64.
+// The tree and its strings are allocated in a, so text can go away; there
+// is nothing to free but the arena.
+json *json_parse(arena *a, string text);
 
 // Lookups take NULL and the wrong type, so they chain:
-//    json_str(json_get(json_get(j, "error"), "message"))
+//    json_str(json_get(json_get(j, S("error")), S("message")))
 
-// The member key (NUL-terminated) of an object, or NULL. The first one wins
-// if a key repeats.
-const json *json_get(const json *j, const char *key);
+// The member key of an object, or NULL. The first one wins if a key repeats.
+json *json_get(json *j, string key);
 // Item i of an array, or NULL.
-const json *json_at(const json *j, size_t i);
-// j's string, or "" if j isn't one. Its length is j->str_len.
-const char *json_str(const json *j);
+json *json_at(json *j, usize i);
+// j's string, or an empty string if j isn't one.
+string json_str(const json *j);
 // j's number, or fallback if j isn't one.
-double json_num(const json *j, double fallback);
+f64 json_num(const json *j, f64 fallback);
 // j's number truncated to an integer, or fallback if j isn't a number or
 // doesn't fit.
-long long json_int(const json *j, long long fallback);
+i64 json_int(const json *j, i64 fallback);
 // True only for JSON true.
 bool json_bool(const json *j);
 
-// A growable output buffer. Zero-initialise it. data is NUL-terminated once
-// anything was written. After an allocation fails, failed is set and further
-// writes do nothing.
-typedef struct {
-   char *data;
-   size_t len, cap;
-   bool failed;
-} json_buf;
-
-// Appends s (NUL-terminated) as is: punctuation, keys you trust, raw JSON.
-void json_buf_raw(json_buf *b, const char *s);
-// Appends len bytes as is.
-void json_buf_rawn(json_buf *b, const char *s, size_t len);
 // Appends s as a JSON string literal, quotes included.
-void json_buf_string(json_buf *b, const char *s, size_t len);
+void json_write_string(string_builder *sb, string s);
 // Appends a number; NaN and infinities become null.
-void json_buf_number(json_buf *b, double v);
-void json_buf_free(json_buf *b);
+void json_write_number(string_builder *sb, f64 v);
 
 #endif // JSON_H
 
@@ -115,46 +101,11 @@ void json_buf_free(json_buf *b);
 
 /* Writer */
 
-static bool json_buf_reserve_(json_buf *b, size_t more) {
-   if (b->failed)
-      return false;
-   if (b->len + more + 1 <= b->cap)
-      return true;
-   size_t cap = b->cap ? b->cap * 2 : 64;
-   while (cap < b->len + more + 1)
-      cap *= 2;
-   char *p = realloc(b->data, cap);
-   if (!p) {
-      b->failed = true;
-      return false;
-   }
-   b->data = p;
-   b->cap = cap;
-   return true;
-}
-
-void json_buf_rawn(json_buf *b, const char *s, size_t len) {
-   if (!json_buf_reserve_(b, len))
-      return;
-   if (len)
-      memcpy(b->data + b->len, s, len);
-   b->len += len;
-   b->data[b->len] = '\0';
-}
-
-void json_buf_raw(json_buf *b, const char *s) {
-   json_buf_rawn(b, s, strlen(s));
-}
-
-static void json_buf_push_(json_buf *b, char c) {
-   json_buf_rawn(b, &c, 1);
-}
-
-void json_buf_string(json_buf *b, const char *s, size_t len) {
-   json_buf_push_(b, '"');
-   size_t run = 0; // start of the bytes not yet copied
-   for (size_t i = 0; i < len; i++) {
-      unsigned char c = (unsigned char)s[i];
+void json_write_string(string_builder *sb, string s) {
+   sb_push(sb, '"');
+   usize run = 0; // start of the bytes not yet copied
+   for (usize i = 0; i < s.len; i++) {
+      unsigned char c = (unsigned char)s.data[i];
       const char *esc = NULL;
       char u[8];
       switch (c) {
@@ -172,13 +123,13 @@ void json_buf_string(json_buf *b, const char *s, size_t len) {
          }
       }
       if (esc) {
-         json_buf_rawn(b, s + run, i - run);
-         json_buf_raw(b, esc);
+         sb_append_from_bytes(sb, s.data + run, i - run);
+         sb_append_from(sb, esc);
          run = i + 1;
       }
    }
-   json_buf_rawn(b, s + run, len - run);
-   json_buf_push_(b, '"');
+   sb_append_from_bytes(sb, s.data + run, s.len - run);
+   sb_push(sb, '"');
 }
 
 // The C locale's decimal point, which strtod and printf use.
@@ -187,9 +138,9 @@ static char json_decimal_point_(void) {
    return dp && dp[0] ? dp[0] : '.';
 }
 
-void json_buf_number(json_buf *b, double v) {
+void json_write_number(string_builder *sb, f64 v) {
    if (isnan(v) || isinf(v)) {
-      json_buf_raw(b, "null");
+      sb_append(sb, S("null"));
       return;
    }
    char tmp[32];
@@ -203,40 +154,20 @@ void json_buf_number(json_buf *b, double v) {
       for (char *p = tmp; *p; p++)
          if (*p == dp)
             *p = '.';
-   json_buf_raw(b, tmp);
+   sb_append_from(sb, tmp);
 }
 
-void json_buf_free(json_buf *b) {
-   free(b->data);
-   *b = (json_buf){0};
-}
-
-/* Parser. Every json it fills is freeable at any point (fields are NULL or
- * owned), so a failure anywhere is cleaned up by freeing from the root. */
+/* Parser. Everything goes in the arena, so a failure part-way just
+ * returns: the caller's arena (or its arena_temp_end) reclaims it. */
 
 typedef struct {
+   arena *a;
    const char *p, *end;
    int depth;
 } json_parser_;
 
-static void json_free_value_(json *v) {
-   free(v->str);
-   for (size_t i = 0; i < v->len; i++) {
-      if (v->items)
-         json_free_value_(&v->items[i]);
-      if (v->keys)
-         json_free_value_(&v->keys[i]);
-   }
-   free(v->items);
-   free(v->keys);
-}
-
-void json_free(json *root) {
-   if (!root)
-      return;
-   json_free_value_(root);
-   free(root);
-}
+typedef LIST(json) json_list_;
+typedef LIST(string) json_key_list_;
 
 static void json_skip_space_(json_parser_ *ps) {
    while (ps->p < ps->end && (*ps->p == ' ' || *ps->p == '\t' ||
@@ -244,11 +175,11 @@ static void json_skip_space_(json_parser_ *ps) {
       ps->p++;
 }
 
-static bool json_literal_(json_parser_ *ps, const char *word) {
-   size_t n = strlen(word);
-   if ((size_t)(ps->end - ps->p) < n || memcmp(ps->p, word, n) != 0)
+static bool json_literal_(json_parser_ *ps, string word) {
+   if ((usize)(ps->end - ps->p) < word.len ||
+       memcmp(ps->p, word.data, word.len) != 0)
       return false;
-   ps->p += n;
+   ps->p += word.len;
    return true;
 }
 
@@ -267,69 +198,42 @@ static int json_hex4_(const char *p) {
    return v;
 }
 
-static void json_push_utf8_(json_buf *b, unsigned cp) {
-   char u[4];
-   size_t n;
-   if (cp < 0x80) {
-      u[0] = (char)cp;
-      n = 1;
-   } else if (cp < 0x800) {
-      u[0] = (char)(0xC0 | (cp >> 6));
-      u[1] = (char)(0x80 | (cp & 0x3F));
-      n = 2;
-   } else if (cp < 0x10000) {
-      u[0] = (char)(0xE0 | (cp >> 12));
-      u[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
-      u[2] = (char)(0x80 | (cp & 0x3F));
-      n = 3;
-   } else {
-      u[0] = (char)(0xF0 | (cp >> 18));
-      u[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
-      u[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
-      u[3] = (char)(0x80 | (cp & 0x3F));
-      n = 4;
-   }
-   json_buf_rawn(b, u, n);
-}
-
-// At the opening quote. Decodes into out->str / out->str_len.
-static bool json_parse_string_(json_parser_ *ps, json *out) {
-   out->type = JSON_STRING;
+// At the opening quote. Decodes into a string in the arena.
+static bool json_parse_string_(json_parser_ *ps, string *out) {
    ps->p++;
-   json_buf sb = {0};
-   json_buf_rawn(&sb, "", 0); // so an empty string is "" rather than NULL
+   string_builder sb = sb_init(ps->a);
    while (ps->p < ps->end && *ps->p != '"') {
       unsigned char c = (unsigned char)*ps->p;
       if (c < 0x20)
-         goto fail;
+         return false;
       if (c != '\\') {
          // Copy the run up to the next quote or escape in one go.
          const char *run = ps->p;
          while (ps->p < ps->end && *ps->p != '"' && *ps->p != '\\' &&
                 (unsigned char)*ps->p >= 0x20)
             ps->p++;
-         json_buf_rawn(&sb, run, (size_t)(ps->p - run));
+         sb_append_from_bytes(&sb, run, (usize)(ps->p - run));
          continue;
       }
       if (ps->end - ps->p < 2)
-         goto fail;
+         return false;
       char e = ps->p[1];
       ps->p += 2;
       switch (e) {
       case '"':
       case '\\':
-      case '/': json_buf_push_(&sb, e); break;
-      case 'b': json_buf_push_(&sb, '\b'); break;
-      case 'f': json_buf_push_(&sb, '\f'); break;
-      case 'n': json_buf_push_(&sb, '\n'); break;
-      case 'r': json_buf_push_(&sb, '\r'); break;
-      case 't': json_buf_push_(&sb, '\t'); break;
+      case '/': sb_push(&sb, e); break;
+      case 'b': sb_push(&sb, '\b'); break;
+      case 'f': sb_push(&sb, '\f'); break;
+      case 'n': sb_push(&sb, '\n'); break;
+      case 'r': sb_push(&sb, '\r'); break;
+      case 't': sb_push(&sb, '\t'); break;
       case 'u': {
          if (ps->end - ps->p < 4)
-            goto fail;
+            return false;
          int cp = json_hex4_(ps->p);
          if (cp < 0)
-            goto fail;
+            return false;
          ps->p += 4;
          if (cp >= 0xD800 && cp <= 0xDBFF && ps->end - ps->p >= 6 &&
              ps->p[0] == '\\' && ps->p[1] == 'u') {
@@ -339,27 +243,21 @@ static bool json_parse_string_(json_parser_ *ps, json *out) {
                ps->p += 6;
             }
          }
-         if (cp >= 0xD800 && cp <= 0xDFFF)
-            cp = 0xFFFD; // a lone surrogate
-         json_push_utf8_(&sb, (unsigned)cp);
+         sb_push_rune(&sb, (rune)cp); // a lone surrogate becomes U+FFFD
          break;
       }
       default:
-         goto fail;
+         return false;
       }
    }
-   if (ps->p >= ps->end || sb.failed)
-      goto fail;
+   if (ps->p >= ps->end)
+      return false;
    ps->p++;
-   out->str = sb.data;
-   out->str_len = sb.len;
+   *out = sb_string(&sb);
    return true;
-fail:
-   json_buf_free(&sb);
-   return false;
 }
 
-static bool json_parse_number_(json_parser_ *ps, double *out) {
+static bool json_parse_number_(json_parser_ *ps, f64 *out) {
    const char *start = ps->p;
    if (ps->p < ps->end && *ps->p == '-')
       ps->p++;
@@ -370,7 +268,7 @@ static bool json_parse_number_(json_parser_ *ps, double *out) {
            *ps->p == 'e' || *ps->p == 'E' || *ps->p == '+' || *ps->p == '-'))
       ps->p++;
    char buf[64];
-   size_t n = (size_t)(ps->p - start);
+   usize n = (usize)(ps->p - start);
    if (n >= sizeof(buf))
       return false;
    memcpy(buf, start, n);
@@ -388,98 +286,80 @@ static bool json_parse_number_(json_parser_ *ps, double *out) {
 
 static bool json_parse_value_(json_parser_ *ps, json *out);
 
-// Grows out->items (and out->keys for an object) to hold one more.
-static bool json_grow_(json *out, size_t *cap, bool with_keys) {
-   if (out->len < *cap)
-      return true;
-   size_t n = *cap ? *cap * 2 : 4;
-   json *items = realloc(out->items, n * sizeof(json));
-   if (!items)
-      return false;
-   out->items = items;
-   if (with_keys) {
-      json *keys = realloc(out->keys, n * sizeof(json));
-      if (!keys)
-         return false;
-      out->keys = keys;
-   }
-   *cap = n;
-   return true;
-}
-
 static bool json_parse_array_(json_parser_ *ps, json *out) {
-   out->type = JSON_ARRAY;
    ps->p++;
-   size_t cap = 0;
+   json_list_ items = list_init(ps->a);
    json_skip_space_(ps);
    if (ps->p < ps->end && *ps->p == ']') {
       ps->p++;
-      return true;
-   }
-   for (;;) {
-      json item = {0};
-      if (!json_parse_value_(ps, &item) || !json_grow_(out, &cap, false)) {
-         json_free_value_(&item);
+   } else {
+      for (;;) {
+         json item;
+         if (!json_parse_value_(ps, &item))
+            return false;
+         list_append(&items, item);
+         json_skip_space_(ps);
+         if (ps->p < ps->end && *ps->p == ',') {
+            ps->p++;
+            continue;
+         }
+         if (ps->p < ps->end && *ps->p == ']') {
+            ps->p++;
+            break;
+         }
          return false;
       }
-      out->items[out->len++] = item;
-      json_skip_space_(ps);
-      if (ps->p < ps->end && *ps->p == ',') {
-         ps->p++;
-         continue;
-      }
-      if (ps->p < ps->end && *ps->p == ']') {
-         ps->p++;
-         return true;
-      }
-      return false;
    }
+   out->type = JSON_ARRAY;
+   out->items = items.items;
+   out->len = items.len;
+   return true;
 }
 
 static bool json_parse_object_(json_parser_ *ps, json *out) {
-   out->type = JSON_OBJECT;
    ps->p++;
-   size_t cap = 0;
+   json_list_ values = list_init(ps->a);
+   json_key_list_ keys = list_init(ps->a);
    json_skip_space_(ps);
    if (ps->p < ps->end && *ps->p == '}') {
       ps->p++;
-      return true;
-   }
-   for (;;) {
-      json key = {0}, value = {0};
-      json_skip_space_(ps);
-      bool ok = ps->p < ps->end && *ps->p == '"' &&
-                json_parse_string_(ps, &key);
-      if (ok) {
+   } else {
+      for (;;) {
          json_skip_space_(ps);
-         ok = ps->p < ps->end && *ps->p == ':';
-      }
-      if (ok) {
+         string key;
+         if (ps->p >= ps->end || *ps->p != '"' ||
+             !json_parse_string_(ps, &key))
+            return false;
+         json_skip_space_(ps);
+         if (ps->p >= ps->end || *ps->p != ':')
+            return false;
          ps->p++;
-         ok = json_parse_value_(ps, &value) && json_grow_(out, &cap, true);
-      }
-      if (!ok) {
-         json_free_value_(&key);
-         json_free_value_(&value);
+         json value;
+         if (!json_parse_value_(ps, &value))
+            return false;
+         list_append(&keys, key);
+         list_append(&values, value);
+         json_skip_space_(ps);
+         if (ps->p < ps->end && *ps->p == ',') {
+            ps->p++;
+            continue;
+         }
+         if (ps->p < ps->end && *ps->p == '}') {
+            ps->p++;
+            break;
+         }
          return false;
       }
-      out->keys[out->len] = key;
-      out->items[out->len] = value;
-      out->len++;
-      json_skip_space_(ps);
-      if (ps->p < ps->end && *ps->p == ',') {
-         ps->p++;
-         continue;
-      }
-      if (ps->p < ps->end && *ps->p == '}') {
-         ps->p++;
-         return true;
-      }
-      return false;
    }
+   out->type = JSON_OBJECT;
+   out->items = values.items;
+   out->keys = keys.items;
+   out->len = values.len;
+   return true;
 }
 
 static bool json_parse_value_(json_parser_ *ps, json *out) {
+   memset(out, 0, sizeof(*out));
    json_skip_space_(ps);
    if (ps->p >= ps->end)
       return false;
@@ -494,75 +374,65 @@ static bool json_parse_value_(json_parser_ *ps, json *out) {
       return ok;
    }
    case '"':
-      return json_parse_string_(ps, out);
+      out->type = JSON_STRING;
+      return json_parse_string_(ps, &out->str);
    case 't':
       out->type = JSON_BOOL;
       out->boolean = true;
-      return json_literal_(ps, "true");
+      return json_literal_(ps, S("true"));
    case 'f':
       out->type = JSON_BOOL;
-      return json_literal_(ps, "false");
+      return json_literal_(ps, S("false"));
    case 'n':
       out->type = JSON_NULL;
-      return json_literal_(ps, "null");
+      return json_literal_(ps, S("null"));
    default:
       out->type = JSON_NUMBER;
       return json_parse_number_(ps, &out->number);
    }
 }
 
-json *json_parse(const char *text, size_t len) {
-   if (!text)
+json *json_parse(arena *a, string text) {
+   if (!text.data)
       return NULL;
-   json_parser_ ps = {text, text + len, 0};
-   json *root = calloc(1, sizeof(*root));
-   if (!root)
+   json_parser_ ps = {a, text.data, text.data + text.len, 0};
+   json *root = arena_alloc(a, sizeof(*root));
+   if (!json_parse_value_(&ps, root))
       return NULL;
-   if (!json_parse_value_(&ps, root)) {
-      json_free(root);
-      return NULL;
-   }
    json_skip_space_(&ps);
-   if (ps.p != ps.end) {
-      json_free(root);
-      return NULL;
-   }
-   return root;
+   return ps.p == ps.end ? root : NULL;
 }
 
 /* Lookups */
 
-const json *json_get(const json *j, const char *key) {
-   if (!j || j->type != JSON_OBJECT || !key)
+json *json_get(json *j, string key) {
+   if (!j || j->type != JSON_OBJECT)
       return NULL;
-   size_t n = strlen(key);
-   for (size_t i = 0; i < j->len; i++) {
-      const json *k = &j->keys[i];
-      if (k->str_len == n && memcmp(k->str, key, n) == 0)
+   for (usize i = 0; i < j->len; i++)
+      if (string_eq(j->keys[i], key))
          return &j->items[i];
-   }
    return NULL;
 }
 
-const json *json_at(const json *j, size_t i) {
+json *json_at(json *j, usize i) {
    if (!j || j->type != JSON_ARRAY || i >= j->len)
       return NULL;
    return &j->items[i];
 }
 
-const char *json_str(const json *j) {
-   return j && j->type == JSON_STRING ? j->str : "";
+string json_str(const json *j) {
+   return j && j->type == JSON_STRING ? j->str : S("");
 }
 
-double json_num(const json *j, double fallback) {
+f64 json_num(const json *j, f64 fallback) {
    return j && j->type == JSON_NUMBER ? j->number : fallback;
 }
 
-long long json_int(const json *j, long long fallback) {
+i64 json_int(const json *j, i64 fallback) {
    if (!j || j->type != JSON_NUMBER || isnan(j->number) ||
        j->number >= 9223372036854775807.0 || j->number < -9223372036854775807.0)
       return fallback;
-   return (long long)j->number;
+   return (i64)j->number;
 }
 
 bool json_bool(const json *j) {

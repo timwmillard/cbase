@@ -1,3 +1,4 @@
+#define BASE_IMPLEMENTATION
 #define JSON_IMPLEMENTATION
 #define PHX_JSON_IMPLEMENTATION
 #include "phx_json.h"
@@ -6,8 +7,14 @@
 
 #include "test.h"
 
+static arena a;
+
 static bool parse(const char *s, phx_msg *m) {
-   return phx_parse(s, strlen(s), m);
+   return phx_parse(&a, string_view(s), m);
+}
+
+static bool str_is(string s, const char *want) {
+   return string_eq(s, string_view(want));
 }
 
 int main(void) {
@@ -15,21 +22,18 @@ int main(void) {
    CHECK(parse("[\"1\",\"2\",\"room:abc\",\"phx_reply\","
                "{\"status\":\"ok\",\"response\":{\"you\":\"p1\"}}]",
                &m));
-   CHECK(strcmp(m.join_ref, "1") == 0 && strcmp(m.ref, "2") == 0);
-   CHECK(strcmp(m.topic, "room:abc") == 0);
-   CHECK(strcmp(m.event, "phx_reply") == 0);
-   CHECK(strcmp(phx_reply_status(&m), "ok") == 0);
-   CHECK(strcmp(json_str(json_get(phx_reply_response(&m), "you")), "p1") == 0);
-   phx_msg_free(&m);
-   CHECK(m.root == NULL);
+   CHECK(str_is(m.join_ref, "1") && str_is(m.ref, "2"));
+   CHECK(str_is(m.topic, "room:abc"));
+   CHECK(str_is(m.event, "phx_reply"));
+   CHECK(str_is(phx_reply_status(&m), "ok"));
+   CHECK(str_is(json_str(json_get(phx_reply_response(&m), S("you"))), "p1"));
 
    // A broadcast: null refs, and no status or response.
    CHECK(parse("[null,null,\"room:abc\",\"state\",{\"round\":2}]", &m));
-   CHECK(strcmp(m.join_ref, "") == 0 && strcmp(m.ref, "") == 0);
-   CHECK(json_int(json_get(m.payload, "round"), 0) == 2);
-   CHECK(strcmp(phx_reply_status(&m), "") == 0);
+   CHECK(m.join_ref.len == 0 && m.ref.len == 0);
+   CHECK(json_int(json_get(m.payload, S("round")), 0) == 2);
+   CHECK(phx_reply_status(&m).len == 0);
    CHECK(phx_reply_response(&m) == NULL);
-   phx_msg_free(&m);
 
    const char *bad[] = {
        "[]",
@@ -41,24 +45,24 @@ int main(void) {
        "[null,null,\"t\",2,{}]",
        "[null,null,\"t\",\"e\",[]]",
    };
-   for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+   for (usize i = 0; i < ARRAY_SIZE(bad); i++)
       CHECK(!parse(bad[i], &m));
-      CHECK(m.root == NULL);
-   }
 
-   json_buf b = {0};
-   CHECK(phx_write(&b, "1", "3", "room:a\"b", "phx_join", "{\"name\":\"x\"}"));
-   CHECK(strcmp(b.data, "[\"1\",\"3\",\"room:a\\\"b\",\"phx_join\","
-                        "{\"name\":\"x\"}]") == 0);
-   json_buf_free(&b);
-   CHECK(phx_write(&b, NULL, "", "phoenix", "heartbeat", NULL));
-   CHECK(strcmp(b.data, "[null,null,\"phoenix\",\"heartbeat\",{}]") == 0);
+   string_builder sb = sb_init(&a);
+   phx_write(&sb, S("1"), S("3"), S("room:a\"b"), S("phx_join"),
+             S("{\"name\":\"x\"}"));
+   CHECK(str_is(sb_string(&sb), "[\"1\",\"3\",\"room:a\\\"b\",\"phx_join\","
+                                "{\"name\":\"x\"}]"));
+   sb = sb_init(&a);
+   phx_write(&sb, (string){0}, S(""), S("phoenix"), S("heartbeat"),
+             (string){0});
+   string hb = sb_string(&sb);
+   CHECK(str_is(hb, "[null,null,\"phoenix\",\"heartbeat\",{}]"));
 
    // Round trip.
-   CHECK(phx_parse(b.data, b.len, &m));
-   CHECK(strcmp(m.topic, "phoenix") == 0 && strcmp(m.event, "heartbeat") == 0);
-   phx_msg_free(&m);
-   json_buf_free(&b);
+   CHECK(phx_parse(&a, hb, &m));
+   CHECK(str_is(m.topic, "phoenix") && str_is(m.event, "heartbeat"));
 
+   arena_release(&a);
    return test_report("phx_test");
 }
