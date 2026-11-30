@@ -13,8 +13,6 @@ Every piece is a single stb-style header. Copy the ones you need:
 | -------------- | -------------------------------------------------------- | ------------- |
 | `webc.h`       | HTTP/1.1, WebSocket (RFC 6455) and SSE client             | one file |
 | `webc_mailbox.h` | mailbox: network/worker threads push, the UI thread pops | one file |
-| `json.h`       | JSON parser and writer (needs `base.h`)                  | one file |
-| `phx_json.h`   | Phoenix Channels V2 framing (needs `json.h`, `base.h`)   | one file |
 
 Each is maintained directly as that one file — no sources to generate it
 from. `webc.h` is the large one; it is split into sections, each opening with
@@ -24,22 +22,22 @@ Each header is used the same way — declarations everywhere, and in exactly
 one C file the implementation:
 
 ```c
-#define WEBC_IMPLEMENTATION        // webc.h
+#define WEBC_IMPLEMENTATION          // webc.h
 #define WEBC_MAILBOX_IMPLEMENTATION  // webc_mailbox.h
-#define BASE_IMPLEMENTATION          // base.h (needed by json.h)
-#define JSON_IMPLEMENTATION          // json.h (also needed by phx_json.h)
-#define PHX_JSON_IMPLEMENTATION      // phx_json.h
 #include "webc.h"
 #include "webc_mailbox.h"
-#include "phx_json.h"
 ```
+
+For JSON bodies and messages, `lib/json.h` (a parser and writer) and
+`lib/phx_json.h` (Phoenix Channels V2 framing) pair with webc. They live in
+`lib/` because they are on `base.h` and need nothing from webc; see the
+comment at the top of each.
 
 ## Goals
 
 - **Minimal dependencies.** A C11 compiler and the system libraries. No
   vendored TLS, no zlib, no GPL. `webc.h` and `webc_mailbox.h` need nothing
-  else; `json.h` and `phx_json.h` are on `base.h` (`lib/base.h`) for its
-  arenas and `string` slices.
+  else.
 - **The OS's network stack and TLS.** Certificates come from the system
   store, so they stay up to date without the library shipping a CA bundle.
 - **One protocol implementation.** HTTP/1.1, WebSocket framing and SSE are
@@ -92,8 +90,7 @@ below) and the same code works on both. The browser owns the connection:
   and 3000–4999 are sent as 1000, and text messages stop at an embedded
   NUL.
 
-`webc_mailbox.h` needs `-lpthread` outside Apple and Windows; `json.h`
-needs `-lm` where libm is separate, and `-I` to `base.h`.
+`webc_mailbox.h` needs `-lpthread` outside Apple and Windows.
 
 ### libssl on Unix
 
@@ -340,45 +337,6 @@ while (mailbox_pop(&mb, &m))
 Wakes fire on a push into an empty mailbox, so drain until `mailbox_pop`
 returns false. Free the producers before `mailbox_free`.
 
-## JSON (`json.h`)
-
-On `base.h`: the tree is built in an arena (nothing to free but the arena)
-and strings are `string` slices.
-
-```c
-arena_temp t = arena_temp_begin(&scratch);
-json *root = json_parse(&scratch, text);   // NULL if invalid
-string msg = json_str(json_get(json_get(root, S("error")), S("message")));
-i64 n = json_int(json_at(json_get(root, S("items")), 0), -1);
-arena_temp_end(t);
-
-string_builder sb = sb_init(&scratch);     // writer
-sb_append(&sb, S("{\"name\":"));
-json_write_string(&sb, name);
-sb_push(&sb, '}');
-```
-
-Lookups take NULL and the wrong type, so they chain; `json_str` returns an
-empty string and `json_num` / `json_int` a fallback. Numbers use '.' whatever
-the C locale.
-
-## Phoenix Channels (`phx_json.h`)
-
-V2 JSON framing, `[join_ref, ref, topic, event, payload]`, for an Elixir
-Phoenix server (`wss://host/socket/websocket?vsn=2.0.0`). No channel state:
-the app owns refs, joins and the heartbeat.
-
-```c
-phx_msg m;
-if (phx_parse(&scratch, string_view_bytes(data, len), &m)) {  // m.topic, ...
-   if (string_eq(phx_reply_status(&m), S("ok")))
-      ... phx_reply_response(&m) ...
-}
-
-string_builder sb = sb_init(&scratch);
-phx_write(&sb, S("1"), S("1"), S("room:lobby"), S("phx_join"), S("{}"));
-```
-
 ## Layout
 
 ```
@@ -386,9 +344,7 @@ README.md, ROADMAP.md
 Makefile            make test / tsan / asan, check-live
 webc.h              HTTP, WebSocket and SSE client (sections below)
 webc_mailbox.h      mailbox
-json.h              JSON
-phx_json.h          Phoenix Channels framing
-tests/              json, phx, mailbox; webc_test (API and implementation in
+tests/              mailbox; webc_test (API and implementation in
                     two translation units), webc_alloc_test, net_proto_test,
                     http_test, websocket_test; tls/ and web/ (see Tests);
                     http_check / ws_check for real servers by hand
@@ -422,7 +378,7 @@ helpers so they don't clash.
 
 ## Tests
 
-`make test` runs everything: the single-file header tests, `webc_test` and
+`make test` runs everything: the mailbox test, `webc_test` and
 `webc_alloc_test`, then the protocol tests and http/websocket against
 in-process servers on 127.0.0.1 (about 15 s, no outside network; on macOS
 each also with `NET_BACKEND_UNIX`). With `openssl` and `python3` it also runs
@@ -439,9 +395,8 @@ the naming changes above applied; the API is no longer source-compatible
 with those copies: `ws_*` → `websocket_*` and `sse_*` → `event_source_*`
 (so the short names can't clash with an app's), `ws_connect(desc)` →
 `websocket_start(desc, req)`, `http_start(desc, req)`, and the SSE callback
-takes the parser. `json.h`
-and `phx_json.h` are wobble's `json.c` / `phx.c` (on `base.h`), plus
-locale-independent numbers, `json_num` / `json_int` / `json_bool` and
-`json_write_number`. See
+takes the parser. `lib/json.h` and `lib/phx_json.h` are wobble's `json.c` /
+`phx.c` (on `base.h`), plus locale-independent numbers, `json_num` /
+`json_int` / `json_bool` and `json_write_number`. See
 [ROADMAP.md](ROADMAP.md) for the remaining interface changes and missing
 features.

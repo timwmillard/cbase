@@ -8,5 +8,7 @@
 /ucd/
 /linalg_gen
 /linalg_test
+/json_test
+/phx_test
 
 tmp/

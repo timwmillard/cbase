@@ -3,7 +3,7 @@
 ## Purpose
 
 webc (`webc/`: the single header `webc.h`, plus the
-single-file `webc_mailbox.h`, `json.h` and `phx_json.h`) is the
+single-file `webc_mailbox.h`; JSON is `lib/json.h` and `lib/phx_json.h`) is the
 networking half of a **native desktop/mobile client that replaces a
 JavaScript app**. The UI is drawn natively (Raven, CUI, ImGui, sokol, ...)
 and talks to remote web servers over HTTP, WebSocket and SSE, the way a
@@ -127,14 +127,15 @@ Instead:
 
 ## Single-file companions
 
-- [x] `json.h`, wobble's `json.c` on `base.h`: the tree in an arena,
+- [x] `lib/json.h`, wobble's `json.c` on `base.h`: the tree in an arena,
       `string` slices, `json_get` / `json_at` / `json_str` / `json_num` /
       `json_int` / `json_bool` that chain through NULL, and
       `json_write_string` / `json_write_number` into a `string_builder`.
       Numbers are locale-independent (wobble's used `strtod` as is).
-- [x] `phx_json.h`, wobble's `phx.c`: `phx_parse` into an arena,
+- [x] `lib/phx_json.h`, wobble's `phx.c`: `phx_parse` into an arena,
       `phx_write` into a `string_builder`, reply status/response.
-- [x] Tests in `webc/tests/` (json, phx, mailbox under threads).
+- [x] Tests: `lib/json_test.c`, `lib/phx_test.c`; mailbox under threads in
+      `webc/tests/`.
 - [x] Port wobble from its own `json.c` / `phx.c` to these.
 - [ ] `json`: decide whether a strict mode is worth it (today leading zeros
       such as `01` are accepted, as in wobble).
@@ -369,7 +370,7 @@ HTTP vs `fetch`:
 | rejects only on network error; 404 resolves | `on_done(err)`; non-2xx is not an error | ✓ |
 | `AbortController` | `http_free` | ✓ |
 | `response.body` stream | `on_data` | ✓ (see the streaming caveat below) |
-| `response.text()` / `.json()` | no `on_data`: `res->body` in `on_done` | ✓ (`.json()` via `json.h`) |
+| `response.text()` / `.json()` | no `on_data`: `res->body` in `on_done` | ✓ (`.json()` via `lib/json.h`) |
 | follows redirects by default | same (`max_redirects`) | ✓ |
 | `status`, `statusText`, `url`, `headers.get()` | `status`, `reason`, `url`, `http_header()` | ✓ |
 | no timeout by default | connect / idle timeouts | native extra |
@@ -443,7 +444,7 @@ backend, provided streaming works (below).
       has a global `WebSocket`.)
 - [ ] Port wobble's web build to the backend (drop `transport_web.c`).
 - [ ] If more than one Phoenix app appears, a `phx_socket_url(server, buf,
-      cap)` helper in `phx_json.h` (the path wobble's transport appends).
+      cap)` helper in `lib/phx_json.h` (the path wobble's transport appends).
 
 ## Not planned
 

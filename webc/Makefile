@@ -1,7 +1,7 @@
 # webc: single-file libraries, each maintained directly as one header —
-# webc.h (the networking client), json.h, phx_json.h, webc_mailbox.h.
+# webc.h (the networking client) and webc_mailbox.h.
 #
-#   make test        every test: the single-file tests, then webc.h's protocol
+#   make test        every test: the mailbox test, then webc.h's protocol
 #                    tests and http/websocket against in-process servers
 #                    (~15 s); tls and browser tests when their tools are found
 #   make tsan/asan   the same under ThreadSanitizer / AddressSanitizer + UBSan
@@ -30,22 +30,12 @@ UNIX_PROGS  =
 endif
 UNIX_LIBS = -ldl -lpthread
 
-PROGS = $(BUILD)/json_test $(BUILD)/phx_test $(BUILD)/mailbox_test \
-        $(BUILD)/webc_test $(BUILD)/webc_alloc_test $(BUILD)/net_proto_test \
-        $(BUILD)/websocket_test $(BUILD)/http_test $(UNIX_PROGS)
+PROGS = $(BUILD)/mailbox_test $(BUILD)/webc_test $(BUILD)/webc_alloc_test \
+        $(BUILD)/net_proto_test $(BUILD)/websocket_test $(BUILD)/http_test $(UNIX_PROGS)
 TLS_PROGS = $(BUILD)/tls_test $(if $(UNIX_PROGS),$(BUILD)/tls_test_unix)
 
 .PHONY: all test native-test tsan asan check-live clean
 all: $(PROGS) $(TLS_PROGS)
-
-# json.h and phx_json.h are on base.h (../lib).
-$(BUILD)/json_test: tests/json_test.c tests/test.h json.h ../lib/base.h
-	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) -I../lib $(SAN) $< -o $@ -lm
-
-$(BUILD)/phx_test: tests/phx_test.c tests/test.h phx_json.h json.h ../lib/base.h
-	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) -I../lib $(SAN) $< -o $@ -lm
 
 $(BUILD)/mailbox_test: tests/mailbox_test.c tests/test.h webc_mailbox.h
 	@mkdir -p $(BUILD)
