@@ -13,8 +13,8 @@ Every piece is a single stb-style header. Copy the ones you need:
 | -------------- | -------------------------------------------------------- | ------------- |
 | `webc.h`       | HTTP/1.1, WebSocket (RFC 6455) and SSE client             | one file |
 | `webc_mailbox.h` | mailbox: network/worker threads push, the UI thread pops | one file |
-| `json.h`  | JSON parser and writer                                   | one file |
-| `phx_json.h`   | Phoenix Channels V2 framing (needs `json.h`)        | one file |
+| `json.h`       | JSON parser and writer                                   | one file |
+| `phx_json.h`   | Phoenix Channels V2 framing (needs `json.h`)             | one file |
 
 Each is maintained directly as that one file — no sources to generate it
 from. `webc.h` is the large one; it is split into sections, each opening with
@@ -26,8 +26,8 @@ one C file the implementation:
 ```c
 #define WEBC_IMPLEMENTATION        // webc.h
 #define WEBC_MAILBOX_IMPLEMENTATION  // webc_mailbox.h
-#define WEBC_JSON_IMPLEMENTATION   // json.h (also needed by phx_json.h)
-#define WEBC_PHX_IMPLEMENTATION    // phx_json.h
+#define JSON_IMPLEMENTATION   // json.h (also needed by phx_json.h)
+#define PHX_JSON_IMPLEMENTATION    // phx_json.h
 #include "webc.h"
 #include "webc_mailbox.h"
 #include "phx_json.h"
@@ -381,7 +381,7 @@ README.md, ROADMAP.md
 Makefile            make test / tsan / asan, check-live
 webc.h              HTTP, WebSocket and SSE client (sections below)
 webc_mailbox.h      mailbox
-json.h         JSON
+json.h              JSON
 phx_json.h          Phoenix Channels framing
 tests/              json, phx, mailbox; webc_test (API and implementation in
                     two translation units), webc_alloc_test, net_proto_test,

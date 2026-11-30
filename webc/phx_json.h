@@ -9,8 +9,8 @@
  *
  * Single file, stb-style. Needs json.h. In exactly one C file:
  *
- *    #define WEBC_JSON_IMPLEMENTATION
- *    #define WEBC_PHX_IMPLEMENTATION
+ *    #define JSON_IMPLEMENTATION
+ *    #define PHX_JSON_IMPLEMENTATION
  *    #include "phx_json.h"
  *
  * Receiving, e.g. in a websocket message handler:
@@ -31,8 +31,8 @@
  *    json_buf_free(&b);
  */
 
-#ifndef WEBC_PHX_H
-#define WEBC_PHX_H
+#ifndef PHX_JSON_H
+#define PHX_JSON_H
 
 #include "json.h"
 
@@ -62,11 +62,11 @@ bool phx_write(json_buf *b, const char *join_ref, const char *ref,
 const char *phx_reply_status(const phx_msg *m);
 const json *phx_reply_response(const phx_msg *m);
 
-#endif // WEBC_PHX_H
+#endif // PHX_JSON_H
 
-#ifdef WEBC_PHX_IMPLEMENTATION
-#ifndef WEBC_PHX_IMPLEMENTED
-#define WEBC_PHX_IMPLEMENTED
+#ifdef PHX_JSON_IMPLEMENTATION
+#ifndef PHX_JSON_IMPLEMENTED
+#define PHX_JSON_IMPLEMENTED
 
 #include <string.h>
 
@@ -135,5 +135,5 @@ const json *phx_reply_response(const phx_msg *m) {
    return json_get(m->payload, "response");
 }
 
-#endif // WEBC_PHX_IMPLEMENTED
-#endif // WEBC_PHX_IMPLEMENTATION
+#endif // PHX_JSON_IMPLEMENTED
+#endif // PHX_JSON_IMPLEMENTATION

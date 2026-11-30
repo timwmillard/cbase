@@ -4,7 +4,7 @@
  *
  * Single file, stb-style. In exactly one C file:
  *
- *    #define WEBC_JSON_IMPLEMENTATION
+ *    #define JSON_IMPLEMENTATION
  *    #include "json.h"
  *
  * Reading:
@@ -29,8 +29,8 @@
  * Numbers are read and written with '.' whatever the C locale is.
  */
 
-#ifndef WEBC_JSON_H
-#define WEBC_JSON_H
+#ifndef JSON_H
+#define JSON_H
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -99,11 +99,11 @@ void json_buf_string(json_buf *b, const char *s, size_t len);
 void json_buf_number(json_buf *b, double v);
 void json_buf_free(json_buf *b);
 
-#endif // WEBC_JSON_H
+#endif // JSON_H
 
-#ifdef WEBC_JSON_IMPLEMENTATION
-#ifndef WEBC_JSON_IMPLEMENTED
-#define WEBC_JSON_IMPLEMENTED
+#ifdef JSON_IMPLEMENTATION
+#ifndef JSON_IMPLEMENTED
+#define JSON_IMPLEMENTED
 
 #include <locale.h>
 #include <math.h>
@@ -569,5 +569,5 @@ bool json_bool(const json *j) {
    return j && j->type == JSON_BOOL && j->boolean;
 }
 
-#endif // WEBC_JSON_IMPLEMENTED
-#endif // WEBC_JSON_IMPLEMENTATION
+#endif // JSON_IMPLEMENTED
+#endif // JSON_IMPLEMENTATION
