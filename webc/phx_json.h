@@ -1,4 +1,4 @@
-/* webc_phx.h — Phoenix Channels V2 JSON framing, for talking to an Elixir
+/* phx_json.h — Phoenix Channels V2 JSON framing, for talking to an Elixir
  * Phoenix server over a WebSocket (websocket_start on
  * "wss://host/socket/websocket?vsn=2.0.0"). Every frame is an array:
  *
@@ -7,11 +7,11 @@
  * No I/O and no channel state: the app owns refs, joining and the
  * heartbeat (a "heartbeat" event on topic "phoenix" every ~30 s).
  *
- * Single file, stb-style. Needs webc_json.h. In exactly one C file:
+ * Single file, stb-style. Needs json.h. In exactly one C file:
  *
  *    #define WEBC_JSON_IMPLEMENTATION
  *    #define WEBC_PHX_IMPLEMENTATION
- *    #include "webc_phx.h"
+ *    #include "phx_json.h"
  *
  * Receiving, e.g. in a websocket message handler:
  *
@@ -34,7 +34,7 @@
 #ifndef WEBC_PHX_H
 #define WEBC_PHX_H
 
-#include "webc_json.h"
+#include "json.h"
 
 typedef struct {
    const char *join_ref; // "" when null

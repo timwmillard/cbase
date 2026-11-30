@@ -1,5 +1,5 @@
 # webc: single-file libraries, each maintained directly as one header —
-# webc.h (the networking client), webc_json.h, webc_phx.h, webc_mailbox.h.
+# webc.h (the networking client), json.h, phx_json.h, webc_mailbox.h.
 #
 #   make test        every test: the single-file tests, then webc.h's protocol
 #                    tests and http/websocket against in-process servers
@@ -38,11 +38,11 @@ TLS_PROGS = $(BUILD)/tls_test $(if $(UNIX_PROGS),$(BUILD)/tls_test_unix)
 .PHONY: all test native-test tsan asan check-live clean
 all: $(PROGS) $(TLS_PROGS)
 
-$(BUILD)/json_test: tests/json_test.c tests/test.h webc_json.h
+$(BUILD)/json_test: tests/json_test.c tests/test.h json.h
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(SAN) $< -o $@ -lm
 
-$(BUILD)/phx_test: tests/phx_test.c tests/test.h webc_phx.h webc_json.h
+$(BUILD)/phx_test: tests/phx_test.c tests/test.h phx_json.h json.h
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(SAN) $< -o $@ -lm
 

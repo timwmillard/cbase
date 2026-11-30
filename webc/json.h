@@ -1,11 +1,11 @@
-/* webc_json.h — a small JSON parser and writer for API responses and
+/* json.h — a small JSON parser and writer for API responses and
  * WebSocket messages. Objects, arrays, strings (escapes and \u surrogates),
  * numbers, true / false / null. No dependencies beyond libc.
  *
  * Single file, stb-style. In exactly one C file:
  *
  *    #define WEBC_JSON_IMPLEMENTATION
- *    #include "webc_json.h"
+ *    #include "json.h"
  *
  * Reading:
  *

@@ -3,7 +3,7 @@
 ## Purpose
 
 webc (`webc/`: the single header `webc.h`, plus the
-single-file `webc_mailbox.h`, `webc_json.h` and `webc_phx.h`) is the
+single-file `webc_mailbox.h`, `json.h` and `phx_json.h`) is the
 networking half of a **native desktop/mobile client that replaces a
 JavaScript app**. The UI is drawn natively (Raven, CUI, ImGui, sokol, ...)
 and talks to remote web servers over HTTP, WebSocket and SSE, the way a
@@ -127,12 +127,12 @@ Instead:
 
 ## Single-file companions
 
-- [x] `webc_json.h`, ported from wobble's `json.c` without `base.h`: a
+- [x] `json.h`, ported from wobble's `json.c` without `base.h`: a
       malloc'd tree freed with `json_free`, `const char *` + length strings,
       `json_get` / `json_at` / `json_str` / `json_num` / `json_int` /
       `json_bool` that chain through NULL, and a `json_buf` writer.
       Numbers are locale-independent (wobble's used `strtod` as is).
-- [x] `webc_phx.h`, ported from wobble's `phx.c`: `phx_parse` /
+- [x] `phx_json.h`, ported from wobble's `phx.c`: `phx_parse` /
       `phx_msg_free`, `phx_write` into a `json_buf`, reply status/response.
 - [x] Tests in `webc/tests/` (json, phx, mailbox under threads).
 - [ ] Port wobble from its own `json.c` / `phx.c` to these (or keep a thin
@@ -370,7 +370,7 @@ HTTP vs `fetch`:
 | rejects only on network error; 404 resolves | `on_done(err)`; non-2xx is not an error | ✓ |
 | `AbortController` | `http_free` | ✓ |
 | `response.body` stream | `on_data` | ✓ (see the streaming caveat below) |
-| `response.text()` / `.json()` | no `on_data`: `res->body` in `on_done` | ✓ (`.json()` via `webc_json.h`) |
+| `response.text()` / `.json()` | no `on_data`: `res->body` in `on_done` | ✓ (`.json()` via `json.h`) |
 | follows redirects by default | same (`max_redirects`) | ✓ |
 | `status`, `statusText`, `url`, `headers.get()` | `status`, `reason`, `url`, `http_header()` | ✓ |
 | no timeout by default | connect / idle timeouts | native extra |
@@ -444,7 +444,7 @@ backend, provided streaming works (below).
       has a global `WebSocket`.)
 - [ ] Port wobble's web build to the backend (drop `transport_web.c`).
 - [ ] If more than one Phoenix app appears, a `phx_socket_url(server, buf,
-      cap)` helper in `webc_phx.h` (the path wobble's transport appends).
+      cap)` helper in `phx_json.h` (the path wobble's transport appends).
 
 ## Not planned
 

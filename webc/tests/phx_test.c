@@ -1,6 +1,6 @@
 #define WEBC_JSON_IMPLEMENTATION
 #define WEBC_PHX_IMPLEMENTATION
-#include "webc_phx.h"
+#include "phx_json.h"
 
 #include <string.h>
 

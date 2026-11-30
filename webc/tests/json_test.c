@@ -1,5 +1,5 @@
 #define WEBC_JSON_IMPLEMENTATION
-#include "webc_json.h"
+#include "json.h"
 
 #include <locale.h>
 #include <string.h>
