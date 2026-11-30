@@ -9,6 +9,6 @@
 /linalg_gen
 /linalg_test
 /json_test
-/phx_test
+/phx_json_test
 
 tmp/

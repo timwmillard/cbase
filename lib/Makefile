@@ -1,7 +1,7 @@
 CC = cc
 CFLAGS = -std=c11 -Wall -Wextra -Werror -Wpedantic
 
-all: base_test map_test utf8_test linalg_test json_test phx_test
+all: base_test map_test utf8_test linalg_test json_test phx_json_test
 
 # base.h
 base_test: base_test.c base.h
@@ -80,22 +80,22 @@ linalg_test: linalg_test.c linalg.h
 json_test: json_test.c json.h base.h
 	$(CC) $(CFLAGS) -o json_test json_test.c -lm
 
-phx_test: phx_test.c phx_json.h json.h base.h
-	$(CC) $(CFLAGS) -o phx_test phx_test.c -lm
+phx_json_test: phx_json_test.c phx_json.h json.h base.h
+	$(CC) $(CFLAGS) -o phx_json_test phx_json_test.c -lm
 
 # Run tests
 
-test: base_test map_test utf8_test linalg_test json_test phx_test
+test: base_test map_test utf8_test linalg_test json_test phx_json_test
 	./base_test
 	./map_test
 	./utf8_test
 	./linalg_test
 	./json_test
-	./phx_test
+	./phx_json_test
 
 # Clean
 
 clean:
-	rm -f base_test map_test utf8_test utf8_gen linalg_gen linalg_test linalg.h linalg_test.c json_test phx_test
+	rm -f base_test map_test utf8_test utf8_gen linalg_gen linalg_test linalg.h linalg_test.c json_test phx_json_test
 
 

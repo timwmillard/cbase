@@ -134,7 +134,7 @@ Instead:
       Numbers are locale-independent (wobble's used `strtod` as is).
 - [x] `lib/phx_json.h`, wobble's `phx.c`: `phx_parse` into an arena,
       `phx_write` into a `string_builder`, reply status/response.
-- [x] Tests: `lib/json_test.c`, `lib/phx_test.c`; mailbox under threads in
+- [x] Tests: `lib/json_test.c`, `lib/phx_json_test.c`; mailbox under threads in
       `webc/tests/`.
 - [x] Port wobble from its own `json.c` / `phx.c` to these.
 - [ ] `json`: decide whether a strict mode is worth it (today leading zeros

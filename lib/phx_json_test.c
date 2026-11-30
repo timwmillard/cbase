@@ -83,5 +83,5 @@ int main(void) {
    CHECK(str_is(m.topic, "phoenix") && str_is(m.event, "heartbeat"));
 
    arena_release(&a);
-   return test_report("phx_test");
+   return test_report("phx_json_test");
 }
