@@ -1,5 +1,6 @@
-/* Drives websocket.c and the platform backend against an in-process ws://
- * server built on websocket_proto.c. The URL path picks how the server behaves:
+/* Drives the WebSocket client and the platform backend against an in-process
+ * ws:// server built on webc.h's websocket_proto section. The URL path picks
+ * how the server behaves:
  *
  *   /echo    echoes text and binary; some text messages are commands, see
  *            echo_command()
@@ -12,7 +13,8 @@
  * Grown from ~/dev/x/chat/tests/websocket_echo_test.c.
  */
 
-#define _POSIX_C_SOURCE 200809L
+#define WEBC_IMPLEMENTATION
+#include "webc.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -27,9 +29,6 @@
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
-
-#include "net/net.h"
-#include "net/websocket_proto.h"
 
 static int failures;
 

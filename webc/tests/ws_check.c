@@ -1,15 +1,14 @@
 /* ws_check <url> [message]: connects, sends message (default "hello"),
  * prints what comes back and exits 0 once it is echoed and the connection
  * closed cleanly. For checking by hand against real servers (wss://, the
- * certificate failure cases); make -C net/tests check-live runs a few. */
+ * certificate failure cases); make check-live runs a few. */
 
-#define _POSIX_C_SOURCE 200809L
+#define WEBC_IMPLEMENTATION
+#include "webc.h"
 
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
-
-#include "net/net.h"
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cond = PTHREAD_COND_INITIALIZER;

@@ -1,4 +1,4 @@
-/* websocket_emscripten.c under node: echo, subprotocol, binary, close,
+/* The browser WebSocket backend under node: echo, subprotocol, binary, close,
  * a refused connection and websocket_close before open. Run by run.sh with
  * the port of server.mjs as argv[1]. */
 

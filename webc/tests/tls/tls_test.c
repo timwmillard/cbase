@@ -3,14 +3,13 @@
  * ca_pem with that CA accept it, another CA doesn't. Usage:
  * tls_test <port> <ca.pem> <other-ca.pem> */
 
-#define _POSIX_C_SOURCE 200809L
+#define WEBC_IMPLEMENTATION
+#include "webc.h"
 
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-#include "net/net.h"
 
 static int failures;
 

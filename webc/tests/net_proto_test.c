@@ -1,10 +1,9 @@
+#define WEBC_IMPLEMENTATION
+#include "webc.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-#include "net/http_proto.h"
-#include "net/net.h"
-#include "net/websocket_proto.h"
 
 static int failures;
 

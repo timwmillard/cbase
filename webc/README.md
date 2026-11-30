@@ -11,14 +11,14 @@ Every piece is a single stb-style header. Copy the ones you need:
 
 | Header         | What                                                     | Maintained as |
 | -------------- | -------------------------------------------------------- | ------------- |
-| `webc.h`       | HTTP/1.1, WebSocket (RFC 6455) and SSE client             | generated from `net/` |
+| `webc.h`       | HTTP/1.1, WebSocket (RFC 6455) and SSE client             | one file |
 | `webc_mailbox.h` | mailbox: network/worker threads push, the UI thread pops | one file |
 | `webc_json.h`  | JSON parser and writer                                   | one file |
 | `webc_phx.h`   | Phoenix Channels V2 framing (needs `webc_json.h`)        | one file |
 
-The rule: a package that needs many files (platform backends, protocol code
-kept separate from I/O) lives in a directory and is amalgamated with
-`tool/singleh`; a small one is maintained directly as one file here.
+Each is maintained directly as that one file — no sources to generate it
+from. `webc.h` is the large one; it is split into sections, each opening with
+a `// ==== name ====` banner (see Layout).
 
 Each header is used the same way — declarations everywhere, and in exactly
 one C file the implementation:
@@ -71,8 +71,8 @@ Link `webc.h` with:
 - Emscripten: `-lwebsocket.js`
 
 In the browser build `websocket_*` runs on the browser's `WebSocket`
-(`net/websocket_emscripten.c`) and `http_*` on `fetch`
-(`net/http_emscripten.c`, an `EM_JS` shim; the body streams through a
+(the `#else` half of `webc.h`'s websocket section) and `http_*` on `fetch`
+(the same in the http section, an `EM_JS` shim; the body streams through a
 `ReadableStream` reader, so `on_data` and SSE work as natively). Callbacks
 run on the main thread between frames, so hand them off as on native (see
 below) and the same code works on both. The browser owns the connection:
@@ -120,8 +120,8 @@ for systems whose OpenSSL has another default directory.
 
 ### Where it has run
 
-macOS (both backends, against local servers and real ones: `make -C
-net/tests check-live` runs HTTPS, a redirect, WSS and the badssl.com hosts,
+macOS (both backends, against local servers and real ones: `make
+check-live` runs HTTPS, a redirect, WSS and the badssl.com hosts,
 which must be refused) and the browser build under node. The Linux, BSD and
 Windows backends compile (Windows with MinGW-w64) but have not been run
 there yet; the libssl file names above are from documentation.
@@ -378,59 +378,54 @@ phx_write(&b, "1", "1", "room:lobby", "phx_join", "{}");
 
 ```
 README.md, ROADMAP.md
-Makefile            make (regenerate webc.h), make test / tsan / asan, check-h
-webc.h              generated from net/ — never edit
-webc_mailbox.h        mailbox
+Makefile            make test / tsan / asan, check-live
+webc.h              HTTP, WebSocket and SSE client (sections below)
+webc_mailbox.h      mailbox
 webc_json.h         JSON
 webc_phx.h          Phoenix Channels framing
-tests/              tests for the single-file headers
-net/                the sources of webc.h:
-  net.h               the public API: http, websocket and event_source
-  net_internal.h      NET_INTERNAL: static in webc.h, extern for the tests
-  net_sys.h/.c        mutexes, threads, monotonic clock, random bytes
-  net_url.h/.c        http:// https:// ws:// wss:// URL parsing
-  net_conn.h          the core: one TCP or TLS byte stream (internal)
-  net_conn.c          picks the backend below
-  net_conn_apple.c    Network.framework
-  net_conn_unix.c     POSIX sockets + poll; libssl loaded at runtime
-  net_conn_win32.c    Winsock + SChannel
-  http.c              HTTP/1.1 client
-  http_proto.h/.c     request building, response head, body decoding (no I/O)
-  websocket.c                WebSocket client
-  websocket_emscripten.c     the same API on the browser's WebSocket
-  http_emscripten.c          http_* on the browser's fetch (EM_JS shim)
-  websocket_proto.h/.c       RFC 6455 handshake, framing, SHA-1, base64 (no I/O)
-  event_source.c               Server-Sent Events parser (no I/O)
-  webc.manifest       singleh manifest: these files -> ../webc.h
-  webc_preamble.h     the generated header's top comment and feature macros
-  tests/              protocol, http and websocket tests; webc.h smoke test;
-                      tls/ and web/ (see Tests); http_check / ws_check
-                      for real servers by hand
+tests/              json, phx, mailbox; webc_test (API and implementation in
+                    two translation units), webc_alloc_test, net_proto_test,
+                    http_test, websocket_test; tls/ and web/ (see Tests);
+                    http_check / ws_check for real servers by hand
 ```
 
-In `net/`, only `net.h` is public. The core (`net_conn.h`) is a
-blocking-style byte stream driven by one network thread, with
+`webc.h` is the public API, then under `WEBC_IMPLEMENTATION` these sections,
+in order (grep `^// ====`):
+
+```
+sys              mutexes, threads, monotonic clock, random bytes, errors
+url              http:// https:// ws:// wss:// URL parsing
+conn             the core: one TCP or TLS byte stream, then a backend each:
+                   Network.framework (Apple), Winsock + SChannel (Windows),
+                   POSIX sockets + poll with libssl loaded at runtime (Unix)
+http_proto       request building, response head, body decoding (no I/O)
+websocket_proto  RFC 6455 handshake, framing, SHA-1, base64 (no I/O)
+websocket        WebSocket client; #else the browser's WebSocket
+http             HTTP/1.1 client; #else the browser's fetch (EM_JS shim)
+event_source     Server-Sent Events parser (no I/O)
+```
+
+Everything outside the API is `static`. The browser build (`__EMSCRIPTEN__`)
+leaves out conn and the protocol sections, apart from the header lookup.
+The core is a blocking-style byte stream driven by one network thread, with
 `net_conn_wake` / `net_conn_cancel` as the only calls other threads may make.
 
-## Generating webc.h
-
-`webc.h` is generated from `net/` with `tool/singleh`: run `make` here. Edit
-the sources, never the generated header, and commit the regenerated header
-with the change; `make check-h` fails if it is stale. The amalgamation is
-described by `net/webc.manifest` and `net/webc_preamble.h`, which sets the
-feature macros ahead of the hoisted system headers.
+The tests include `webc.h` with `WEBC_IMPLEMENTATION`, so they reach the
+static protocol functions directly, and share a translation unit with the
+implementation's internal names (`wait_for`, `request`, ...): name test
+helpers so they don't clash.
 
 ## Tests
 
-`make test` runs everything (with `openssl` and `python3`, also
-`net/tests/tls/`: `net_tls` against a local HTTPS server on each backend;
-on macOS the POSIX backend uses Homebrew's OpenSSL or `NET_LIBSSL`): a smoke test of the generated `webc.h` (on macOS
-also with `NET_BACKEND_UNIX`), the single-file header tests in `tests/`, then
-`net/tests/` — the protocol tests and http/websocket against in-process servers on
-127.0.0.1 (about 15 s, no outside network). With `emcc` and `node` on the
-PATH it also builds `webc.h` for wasm and runs the browser backends under
-node against a node server (`net/tests/web/`). `make tsan` and `make asan` run the native
-tests under the sanitizers.
+`make test` runs everything: the single-file header tests, `webc_test` and
+`webc_alloc_test`, then the protocol tests and http/websocket against
+in-process servers on 127.0.0.1 (about 15 s, no outside network; on macOS
+each also with `NET_BACKEND_UNIX`). With `openssl` and `python3` it also runs
+`tests/tls/`: `net_tls` against a local HTTPS server on each backend (on
+macOS the POSIX backend uses Homebrew's OpenSSL or `NET_LIBSSL`). With
+`emcc` and `node` on the PATH it also builds `webc.h` for wasm and runs the
+browser backends under node against a node server (`tests/web/`). `make
+tsan` and `make asan` run the native tests under the sanitizers.
 
 ## Status
 

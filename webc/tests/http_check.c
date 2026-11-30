@@ -2,15 +2,14 @@
  * curl for checking by hand against real servers. Prints the status and
  * headers to stderr and streams the body to stdout; exits 0 for a 2xx
  * answer. -k: insecure_skip_verify. Not part of make test (needs the
- * internet): make -C net/tests check-live runs a few. */
+ * internet): make check-live runs a few. */
 
-#define _POSIX_C_SOURCE 200809L
+#define WEBC_IMPLEMENTATION
+#include "webc.h"
 
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
-
-#include "net/net.h"
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cond = PTHREAD_COND_INITIALIZER;

@@ -1,7 +1,10 @@
-// Builds the generated webc.h amalgamation and checks it links and runs; the
-// behaviour itself is covered by the tests against the net/ sources.
-#define WEBC_IMPLEMENTATION
+// webc.h as an app uses it: this file includes only the API, and the
+// implementation is built in another translation unit (webc_impl.c). The
+// behaviour itself is covered by the other tests.
 #include "webc.h"
+
+#include <stdio.h>
+#include <string.h>
 
 static int failures;
 

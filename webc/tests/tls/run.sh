@@ -1,7 +1,7 @@
 #!/bin/sh
 # Makes a throwaway CA and a certificate for 127.0.0.1, serves HTTPS with
-# python3, and runs tls_test on every backend. Usage (from webc/net/tests):
-#   tls/run.sh <build dir> <test binary>...
+# python3, and runs tls_test on every backend. Usage (from webc/):
+#   tests/tls/run.sh <build dir> <test binary>...
 # On macOS the POSIX backend needs a libssl: set NET_LIBSSL, or Homebrew's
 # OpenSSL is used if present.
 set -e
@@ -25,7 +25,7 @@ if [ ! -s "$D/server.pem" ]; then
       -out "$D/server.pem" 2>/dev/null
 fi
 rm -f "$D/port"
-python3 tls/server.py "$D/server.pem" "$D/server.key" > "$D/port" &
+python3 tests/tls/server.py "$D/server.pem" "$D/server.key" > "$D/port" &
 SERVER=$!
 trap 'kill $SERVER 2>/dev/null' EXIT
 i=0

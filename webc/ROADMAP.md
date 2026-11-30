@@ -2,7 +2,7 @@
 
 ## Purpose
 
-webc (`webc/`: the generated single header `webc.h` from `net/`, plus the
+webc (`webc/`: the single header `webc.h`, plus the
 single-file `webc_mailbox.h`, `webc_json.h` and `webc_phx.h`) is the
 networking half of a **native desktop/mobile client that replaces a
 JavaScript app**. The UI is drawn natively (Raven, CUI, ImGui, sokol, ...)
@@ -27,9 +27,11 @@ That one sentence sets the scope:
 
 The reference user is `~/dev/wobble` (Raven client, deployed, real users).
 
-Packaging rule: a package that needs many files (platform backends, protocol
-code kept apart from I/O) lives in a directory and is amalgamated with
-`tool/singleh`; a small one is maintained directly as one file in `webc/`.
+Packaging rule: every package is maintained directly as one file in `webc/`,
+however large; a big one is divided into `// ==== name ====` sections. (The
+multi-file `net/` sources that used to be amalgamated into `webc.h` were
+folded into it: with the header written and maintained by Claude, the split
+cost a second copy of everything and bought little.)
 
 ## Threading model (settled)
 
@@ -210,6 +212,10 @@ webc should too, without a blocking call.
       the protocol code. `webc.h` exports only the functions in `net.h` (12 now);
       every public name starts with `http`, `websocket`, `event_source` or
       `net` (`NET_BACKEND_UNIX`, `NET_LIBSSL`).
+- [x] `net/` folded into `webc.h`: internals are plain `static` (no
+      `NET_INTERNAL`), the tests include `webc.h` with `WEBC_IMPLEMENTATION`,
+      and the browser build fences out what it doesn't use instead of
+      marking it unused.
 
 ### Smaller fixes
 

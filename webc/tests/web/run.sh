@@ -1,15 +1,15 @@
 #!/bin/sh
-# Builds webc.h for wasm and runs websocket_web_test under node against
-# echo_server.mjs. Usage: run.sh <build dir>  (from webc/net/tests)
+# Builds webc.h for wasm and runs the web tests under node against
+# server.mjs. Usage: tests/web/run.sh <build dir>  (from webc/)
 set -e
 B=${1:-build}
 mkdir -p "$B"
 for t in websocket_web_test http_web_test; do
-   emcc -std=c11 -Wall -Wextra -Werror -Wpedantic -I../.. -sENVIRONMENT=node \
-      "web/$t.c" -o "$B/$t.js" -lwebsocket.js
+   emcc -std=c11 -Wall -Wextra -Werror -Wpedantic -I. -sENVIRONMENT=node \
+      "tests/web/$t.c" -o "$B/$t.js" -lwebsocket.js
 done
 rm -f "$B/port"
-node web/server.mjs > "$B/port" &
+node tests/web/server.mjs > "$B/port" &
 SERVER=$!
 trap 'kill $SERVER 2>/dev/null' EXIT
 i=0

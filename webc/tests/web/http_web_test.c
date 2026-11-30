@@ -1,4 +1,4 @@
-/* http_emscripten.c under node: buffered and streamed bodies, status,
+/* The browser HTTP backend under node: buffered and streamed bodies, status,
  * headers, POST, redirects, errors, the body limit and http_free mid-stream.
  * Run by run.sh with the port of server.mjs and a closed port. */
 

@@ -1,7 +1,9 @@
-/* Drives http.c (and event_source.c) against an in-process HTTP server. The
- * path picks the answer; see respond(). Ported from ~/dev/x/chat/tests. */
+/* Drives the HTTP client (and the SSE parser) against an in-process HTTP
+ * server. The path picks the answer; see respond(). Ported from
+ * ~/dev/x/chat/tests. */
 
-#define _POSIX_C_SOURCE 200809L
+#define WEBC_IMPLEMENTATION
+#include "webc.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -15,8 +17,6 @@
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
-
-#include "net/net.h"
 
 static int failures;
 
@@ -417,9 +417,8 @@ static http_desc desc_for(result *r, const http_desc *o) {
 
 // Buffered mode: no on_data.
 
-
 // Waits until done (or some body arrived, with want_data) or 10 s pass.
-static bool wait_for(result *r, bool want_data) {
+static bool wait_result(result *r, bool want_data) {
    struct timespec until;
    clock_gettime(CLOCK_REALTIME, &until);
    until.tv_sec += 10;
@@ -469,7 +468,7 @@ static void test_simple(void) {
    result r;
    result_init(&r);
    http *h = get("/length", &r, NULL);
-   CHECK(wait_for(&r, false));
+   CHECK(wait_result(&r, false));
    CHECK(r.status == 200 && r.responses == 1 && r.dones == 1);
    CHECK(r.error[0] == '\0');
    CHECK(r.body && strcmp(r.body, "hello world") == 0);
@@ -482,7 +481,7 @@ static void test_simple(void) {
 
    result_init(&r);
    h = get("/chunked", &r, NULL);
-   CHECK(wait_for(&r, false));
+   CHECK(wait_result(&r, false));
    CHECK(r.status == 200 && r.responses == 1 && r.error[0] == '\0');
    CHECK(r.body && strcmp(r.body, "one two three") == 0);
    http_free(h);
@@ -490,7 +489,7 @@ static void test_simple(void) {
 
    result_init(&r);
    h = get("/close", &r, NULL);
-   CHECK(wait_for(&r, false));
+   CHECK(wait_result(&r, false));
    CHECK(r.status == 200 && r.error[0] == '\0');
    CHECK(r.body && strcmp(r.body, "until the end") == 0);
    http_free(h);
@@ -498,7 +497,7 @@ static void test_simple(void) {
 
    result_init(&r);
    h = get("/404", &r, NULL);
-   CHECK(wait_for(&r, false));
+   CHECK(wait_result(&r, false));
    CHECK(r.status == 404 && r.error[0] == '\0');
    CHECK(r.body && strcmp(r.body, "nope") == 0);
    http_free(h);
@@ -517,7 +516,7 @@ static void test_post_and_big(void) {
                           .body = json,
                           .body_len = strlen(json),
                       });
-   CHECK(wait_for(&r, false));
+   CHECK(wait_result(&r, false));
    CHECK(r.status == 201 && r.error[0] == '\0');
    CHECK(r.body && strcmp(r.body, json) == 0);
    CHECK(strcmp(r.x_test, "yes") == 0);
@@ -526,7 +525,7 @@ static void test_post_and_big(void) {
 
    result_init(&r);
    h = get("/big", &r, NULL);
-   CHECK(wait_for(&r, false));
+   CHECK(wait_result(&r, false));
    CHECK(r.status == 200 && r.error[0] == '\0');
    CHECK(r.body_len == BIG_SIZE);
    bool same = r.body_len == BIG_SIZE;
@@ -546,7 +545,7 @@ static void test_buffered(void) {
       result r;
       result_init(&r);
       http *h = get_buffered(paths[i], &r, 0);
-      CHECK(wait_for(&r, false));
+      CHECK(wait_result(&r, false));
       CHECK(r.dones == 1 && r.error[0] == '\0' && !r.done_body_null);
       CHECK(r.body && strcmp(r.body, bodies[i]) == 0);
       http_free(h);
@@ -556,14 +555,14 @@ static void test_buffered(void) {
    result r;
    result_init(&r);
    http *h = get_buffered("/404", &r, 0);
-   CHECK(wait_for(&r, false));
+   CHECK(wait_result(&r, false));
    CHECK(r.done_status == 404 && strcmp(r.reason, "Not Found") == 0);
    http_free(h);
    result_free(&r);
 
    result_init(&r);
    h = get_buffered("/big", &r, 0);
-   CHECK(wait_for(&r, false));
+   CHECK(wait_result(&r, false));
    CHECK(r.error[0] == '\0' && r.body_len == BIG_SIZE);
    http_free(h);
    result_free(&r);
@@ -571,7 +570,7 @@ static void test_buffered(void) {
    // Over the limit: refused from Content-Length, or as a chunked body grows.
    result_init(&r);
    h = get_buffered("/big", &r, 1000);
-   CHECK(wait_for(&r, false));
+   CHECK(wait_result(&r, false));
    CHECK(r.error_code == NET_ERR_TOO_LARGE && r.done_body_null);
    CHECK(r.done_status == 200);
    http_free(h);
@@ -579,14 +578,14 @@ static void test_buffered(void) {
 
    result_init(&r);
    h = get_buffered("/chunked", &r, 8);
-   CHECK(wait_for(&r, false));
+   CHECK(wait_result(&r, false));
    CHECK(r.error_code == NET_ERR_TOO_LARGE && r.done_body_null);
    http_free(h);
    result_free(&r);
 
    result_init(&r);
    h = get_buffered("/chunked", &r, 13); // exactly fits
-   CHECK(wait_for(&r, false));
+   CHECK(wait_result(&r, false));
    CHECK(r.error[0] == '\0' && r.body && strcmp(r.body, "one two three") == 0);
    http_free(h);
    result_free(&r);
@@ -594,7 +593,7 @@ static void test_buffered(void) {
    // A failure before any head: res is NULL.
    result_init(&r);
    h = get_buffered("/garbage", &r, 0);
-   CHECK(wait_for(&r, false));
+   CHECK(wait_result(&r, false));
    CHECK(r.done_status == -1 && r.error_code == NET_ERR_PROTOCOL);
    http_free(h);
    result_free(&r);
@@ -612,7 +611,7 @@ static void redirect(const char *path, bool post, const http_desc *o,
                           .body = post ? "data" : NULL,
                           .body_len = post ? 4 : 0,
                       });
-   CHECK(wait_for(r, false));
+   CHECK(wait_result(r, false));
    http_free(h);
 }
 
@@ -690,13 +689,13 @@ static void test_keep_alive(void) {
    char first[16], second[16];
    result_init(&r);
    http *h = get_buffered("/conn", &r, 0);
-   CHECK(wait_for(&r, false));
+   CHECK(wait_result(&r, false));
    snprintf(first, sizeof(first), "%s", r.body ? r.body : "");
    http_free(h);
    result_free(&r);
    result_init(&r);
    h = get_buffered("/conn", &r, 0);
-   CHECK(wait_for(&r, false));
+   CHECK(wait_result(&r, false));
    snprintf(second, sizeof(second), "%s", r.body ? r.body : "");
    http_free(h);
    result_free(&r);
@@ -707,7 +706,7 @@ static void test_keep_alive(void) {
    for (int i = 0; i < 3; i++) {
       result_init(&r);
       h = get_buffered(i == 1 ? "/length" : "/drop-after", &r, 0);
-      CHECK(wait_for(&r, false));
+      CHECK(wait_result(&r, false));
       CHECK(r.error[0] == '\0' && r.done_status == 200);
       http_free(h);
       result_free(&r);
@@ -720,7 +719,7 @@ static void test_keep_alive(void) {
       const char *b = "x";
       http *p = send_req(i ? "/echo" : "/drop-after", &r, NULL,
                          &(http_request){.body = b, .body_len = 1});
-      CHECK(wait_for(&r, false));
+      CHECK(wait_result(&r, false));
       CHECK(r.error[0] == '\0');
       http_free(p);
       result_free(&r);
@@ -737,7 +736,7 @@ static void test_host_limit(void) {
       hs[i] = get_buffered("/hold", &rs[i], 0);
    }
    for (int i = 0; i < N; i++) {
-      CHECK(wait_for(&rs[i], false));
+      CHECK(wait_result(&rs[i], false));
       CHECK(rs[i].error[0] == '\0' && rs[i].body &&
             strcmp(rs[i].body, "ok") == 0);
       http_free(hs[i]);
@@ -746,7 +745,7 @@ static void test_host_limit(void) {
    result r;
    result_init(&r);
    http *h = get_buffered("/peak", &r, 0);
-   CHECK(wait_for(&r, false));
+   CHECK(wait_result(&r, false));
    CHECK(r.body && atoi(r.body) >= 2 && atoi(r.body) <= 6);
    http_free(h);
    result_free(&r);
@@ -761,7 +760,7 @@ static void test_host_limit(void) {
    result_init(&r);
    r.buffered = true;
    h = get("/length", &r, &(http_desc){.timeout_ms = 50});
-   CHECK(wait_for(&r, false));
+   CHECK(wait_result(&r, false));
    CHECK(r.error_code == NET_ERR_TIMEOUT && r.done_status == -1);
    http_free(h);
    result_free(&r);
@@ -772,7 +771,7 @@ static void test_host_limit(void) {
    CHECK(r.dones == 0);
    result_free(&r);
    for (int i = 0; i < 6; i++) {
-      CHECK(wait_for(&rs[i], false) && rs[i].error[0] == '\0');
+      CHECK(wait_result(&rs[i], false) && rs[i].error[0] == '\0');
       http_free(hs[i]);
       result_free(&rs[i]);
    }
@@ -790,7 +789,7 @@ static void test_dns_hang(void) {
    clock_gettime(CLOCK_MONOTONIC, &t0);
    http *h = get_url("http://x.hang.test/", &r,
                      &(http_desc){.connect_timeout_ms = 200});
-   CHECK(wait_for(&r, false));
+   CHECK(wait_result(&r, false));
    clock_gettime(CLOCK_MONOTONIC, &t1);
    long ms = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
    CHECK(r.error_code == NET_ERR_TIMEOUT && ms < 1000);
@@ -814,7 +813,7 @@ static void test_sse_stream(void) {
    result_init(&r);
    r.use_sse = true;
    http *h = get("/event_source", &r, NULL);
-   CHECK(wait_for(&r, false));
+   CHECK(wait_result(&r, false));
    CHECK(r.status == 200 && r.error[0] == '\0');
    CHECK(strcmp(r.events, "message:{\"n\":1};message:{\"n\":2};"
                           "message:{\"n\":3};message:[DONE];") == 0);
@@ -826,7 +825,7 @@ static void test_errors(void) {
    result r;
    result_init(&r);
    http *h = get("/truncated", &r, NULL);
-   CHECK(wait_for(&r, false));
+   CHECK(wait_result(&r, false));
    CHECK(r.status == 200 && strstr(r.error, "before the end") != NULL);
    CHECK(r.error_code == NET_ERR_CLOSED);
    http_free(h);
@@ -834,7 +833,7 @@ static void test_errors(void) {
 
    result_init(&r);
    h = get("/garbage", &r, NULL);
-   CHECK(wait_for(&r, false));
+   CHECK(wait_result(&r, false));
    CHECK(r.responses == 0 && strstr(r.error, "not an HTTP response"));
    CHECK(r.error_code == NET_ERR_PROTOCOL);
    http_free(h);
@@ -842,7 +841,7 @@ static void test_errors(void) {
 
    result_init(&r);
    h = get("/slow", &r, &(http_desc){.idle_timeout_ms = 300});
-   CHECK(wait_for(&r, false));
+   CHECK(wait_result(&r, false));
    CHECK(r.body && strcmp(r.body, "first") == 0);
    CHECK(strstr(r.error, "no answer") != NULL);
    CHECK(r.error_code == NET_ERR_TIMEOUT);
@@ -855,7 +854,7 @@ static void test_errors(void) {
    struct timespec t0, t1;
    clock_gettime(CLOCK_MONOTONIC, &t0);
    h = get("/forever", &r, &(http_desc){.timeout_ms = 300});
-   CHECK(wait_for(&r, false));
+   CHECK(wait_result(&r, false));
    clock_gettime(CLOCK_MONOTONIC, &t1);
    long ms = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
    CHECK(r.error_code == NET_ERR_TIMEOUT && strstr(r.error, "after 300 ms"));
@@ -877,7 +876,7 @@ static void test_errors(void) {
    result_init(&r);
    http_desc d = desc_for(&r, NULL);
    h = http_start(&d, &(http_request){.url = url});
-   CHECK(wait_for(&r, false));
+   CHECK(wait_result(&r, false));
    CHECK(r.responses == 0 && r.error[0] != '\0');
    CHECK(r.error_code == NET_ERR_CONNECT);
    http_free(h);
@@ -894,7 +893,7 @@ static void test_free_mid_stream(void) {
    result r;
    result_init(&r);
    http *h = get("/forever", &r, NULL);
-   CHECK(wait_for(&r, true));
+   CHECK(wait_result(&r, true));
    http_free(h);
    pthread_mutex_lock(&r.lock);
    size_t len = r.body_len;
@@ -908,7 +907,7 @@ static void test_free_mid_stream(void) {
    result_init(&r);
    r.free_on_data = true;
    get("/forever", &r, NULL);
-   CHECK(wait_for(&r, true));
+   CHECK(wait_result(&r, true));
    sleep_ms(100);
    pthread_mutex_lock(&r.lock);
    CHECK(r.body_len == 5 && r.dones == 0);
