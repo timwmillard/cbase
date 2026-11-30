@@ -26,8 +26,8 @@ one C file the implementation:
 ```c
 #define WEBC_IMPLEMENTATION        // webc.h
 #define WEBC_MAILBOX_IMPLEMENTATION  // webc_mailbox.h
-#define JSON_IMPLEMENTATION   // json.h (also needed by phx_json.h)
-#define PHX_JSON_IMPLEMENTATION    // phx_json.h
+#define JSON_IMPLEMENTATION          // json.h (also needed by phx_json.h)
+#define PHX_JSON_IMPLEMENTATION      // phx_json.h
 #include "webc.h"
 #include "webc_mailbox.h"
 #include "phx_json.h"
