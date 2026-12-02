@@ -3368,7 +3368,8 @@ static bool http_header_is(const char *line, const char *name);
 
 // The request head: request line, Host, the caller's headers ("Name: value",
 // NULL-terminated, may be NULL), a User-Agent unless one was given,
-// and Content-Length when has_body; no Connection header, so HTTP/1.1
+// and Content-Length when has_body (0 for POST, PUT and PATCH without
+// one); no Connection header, so HTTP/1.1
 // keep-alive applies. The caller's Host and
 // User-Agent replace the library's; its Content-Length, Transfer-Encoding
 // and Connection are dropped, since the library frames the body. Returns the
@@ -3471,6 +3472,11 @@ static int http_build_request(char *out, size_t cap, const char *method,
       APPEND("User-Agent: webc/" WEBC_VERSION "\r\n");
    if (has_body)
       APPEND("Content-Length: %zu\r\n", body_len);
+   else if (strcmp(method, "POST") == 0 || strcmp(method, "PUT") == 0 ||
+            strcmp(method, "PATCH") == 0)
+      // Methods that expect a body say there is none, as fetch does: some
+      // servers refuse them without a length (411 Length Required).
+      APPEND("Content-Length: 0\r\n");
    APPEND("\r\n"); // HTTP/1.1: the connection stays open (keep-alive)
 #undef APPEND
    return (int)n;
