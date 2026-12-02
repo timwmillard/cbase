@@ -3154,10 +3154,10 @@ static SSL_CTX *new_ctx(net_conn *c, bool verify, const char *ca_pem) {
 /* Building an SSL_CTX reads and parses the system's certificate bundles,
  * tens of milliseconds, so contexts are made once per TLS configuration and
  * shared (an SSL_CTX is safe to use from many threads once configured).
- * They live until the process exits. Past CTX_CACHE_MAX configurations
+ * They live until the process exits. Past NET_CTX_CACHE_MAX configurations
  * (distinct ca_pem strings), connections get a context of their own. */
 
-#define CTX_CACHE_MAX 8
+#define NET_CTX_CACHE_MAX 8
 
 static struct {
    pthread_mutex_t lock;
@@ -3166,7 +3166,7 @@ static struct {
       bool verify;
       char *ca_pem; // NULL: the system's certificates only
       SSL_CTX *ctx;
-   } entries[CTX_CACHE_MAX];
+   } entries[NET_CTX_CACHE_MAX];
 } ctx_cache = {PTHREAD_MUTEX_INITIALIZER, 0, {{0}}};
 
 // The context for (verify, ca_pem). *owned: the caller must free it.
@@ -3193,7 +3193,7 @@ static SSL_CTX *shared_ctx(net_conn *c, bool verify, const char *ca_pem,
       if ((key = NET_MALLOC(n)))
          memcpy(key, ca_pem, n);
    }
-   if (ctx && ctx_cache.n < CTX_CACHE_MAX && (key || !ca_pem)) {
+   if (ctx && ctx_cache.n < NET_CTX_CACHE_MAX && (key || !ca_pem)) {
       ctx_cache.entries[ctx_cache.n].verify = verify;
       ctx_cache.entries[ctx_cache.n].ca_pem = key;
       ctx_cache.entries[ctx_cache.n].ctx = ctx;
