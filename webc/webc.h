@@ -169,6 +169,10 @@ typedef struct {
    // each piece of the body, and on_done exactly once, last. A non-2xx status
    // is not an error; err is NULL on success. All optional.
    //
+   // on_data's data is len bytes, valid during the call only and NOT
+   // NUL-terminated: use len, or copy it (the buffered body in on_done is
+   // NUL-terminated).
+   //
    // Without on_data the body is buffered, like fetch's response.text():
    // on_done gets it in res->body. A body over max_body_size fails with
    // NET_ERR_TOO_LARGE; it is never truncated.
@@ -234,6 +238,10 @@ typedef struct {
    // on_open: protocol is the subprotocol the server chose from
    // websocket_request.protocols, "" for none; res is the handshake
    // response (101, headers for http_header), valid during the call.
+   //
+   // on_message: data is len bytes, valid during the call only, and NOT
+   // NUL-terminated (it may point into the receive buffer, followed by
+   // the next frame): use len, or copy it. Text is valid UTF-8.
    void (*on_open)(websocket *w, const char *protocol, const http_response *res,
                    void *user_data);
    void (*on_message)(websocket *w, const char *data, size_t len, bool binary,

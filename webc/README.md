@@ -287,6 +287,9 @@ websocket_close(w, WEBSOCKET_CLOSE_NORMAL, "bye");
   whether or not the connection opened. `err` is NULL after a clean close
   (including `websocket_close` before it opened) and says why otherwise;
   `code` is then usually `WEBSOCKET_CLOSE_ABNORMAL` (1006).
+- `on_message`'s `data` is `len` bytes, valid during the call, and not
+  NUL-terminated (it may point into the receive buffer): use `len`, or copy
+  it. The same goes for HTTP's `on_data`.
 - `on_open` gets the subprotocol the server chose (`""` for none; one it
   wasn't offered fails the connection) and the handshake response for
   `http_header()`. A refused upgrade fails with `err->status` set (e.g. 403).
