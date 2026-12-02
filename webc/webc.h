@@ -3106,6 +3106,106 @@ static int add_ca_pem(SSL_CTX *ctx, const char *pem) {
    return n;
 }
 
+// A configured SSL_CTX: TLS 1.2 minimum, the system's certificates (plus
+// ca_pem's when verifying). NULL with c's error set.
+static SSL_CTX *new_ctx(net_conn *c, bool verify, const char *ca_pem) {
+   SSL_CTX *ctx = ssl.SSL_CTX_new(ssl.TLS_client_method());
+   if (!ctx) {
+      NET_CONN_FAIL(c, NET_ERR_TLS, "TLS: cannot create context");
+      return NULL;
+   }
+   if (ssl.SSL_CTX_set_min_proto_version)
+      ssl.SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
+   else
+      ssl.SSL_CTX_ctrl(ctx, SSL_CTRL_SET_MIN_PROTO_VERSION, TLS1_2_VERSION,
+                       NULL);
+   ssl.SSL_CTX_ctrl(ctx, SSL_CTRL_MODE,
+                    SSL_MODE_ENABLE_PARTIAL_WRITE |
+                        SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER,
+                    NULL);
+   ssl.SSL_CTX_set_verify(ctx, verify ? SSL_VERIFY_PEER : 0, NULL);
+   if (verify) {
+      ssl.SSL_CTX_set_default_verify_paths(ctx);
+      // For systems whose libssl was built with another default directory.
+      static const char *const bundles[] = {
+          "/etc/ssl/cert.pem",                      // BSDs, Alpine, macOS
+          "/etc/ssl/certs/ca-certificates.crt",     // Debian, Ubuntu, Arch
+          "/etc/pki/tls/certs/ca-bundle.crt",       // Fedora, RHEL
+          "/etc/ssl/ca-bundle.pem",                 // openSUSE
+          "/usr/local/share/certs/ca-root-nss.crt", // FreeBSD ca_root_nss
+          NULL,
+      };
+      for (int i = 0; bundles[i]; i++) {
+         if (access(bundles[i], R_OK) == 0)
+            ssl.SSL_CTX_load_verify_locations(ctx, bundles[i], NULL);
+      }
+      if (ssl.ERR_clear_error)
+         ssl.ERR_clear_error();
+      if (ca_pem && add_ca_pem(ctx, ca_pem) == 0) {
+         ssl.SSL_CTX_free(ctx);
+         NET_CONN_FAIL(c, NET_ERR_CERT,
+                       "TLS: no certificate in ca_pem (or libssl can't read it)");
+         return NULL;
+      }
+   }
+   return ctx;
+}
+
+/* Building an SSL_CTX reads and parses the system's certificate bundles,
+ * tens of milliseconds, so contexts are made once per TLS configuration and
+ * shared (an SSL_CTX is safe to use from many threads once configured).
+ * They live until the process exits. Past CTX_CACHE_MAX configurations
+ * (distinct ca_pem strings), connections get a context of their own. */
+
+#define CTX_CACHE_MAX 8
+
+static struct {
+   pthread_mutex_t lock;
+   size_t n;
+   struct {
+      bool verify;
+      char *ca_pem; // NULL: the system's certificates only
+      SSL_CTX *ctx;
+   } entries[CTX_CACHE_MAX];
+} ctx_cache = {PTHREAD_MUTEX_INITIALIZER, 0, {{0}}};
+
+// The context for (verify, ca_pem). *owned: the caller must free it.
+static SSL_CTX *shared_ctx(net_conn *c, bool verify, const char *ca_pem,
+                           bool *owned) {
+   if (!verify)
+      ca_pem = NULL; // not used without verification
+   *owned = false;
+   pthread_mutex_lock(&ctx_cache.lock);
+   for (size_t i = 0; i < ctx_cache.n; i++) {
+      if (ctx_cache.entries[i].verify == verify &&
+          (ctx_cache.entries[i].ca_pem == NULL) == (ca_pem == NULL) &&
+          (!ca_pem || strcmp(ctx_cache.entries[i].ca_pem, ca_pem) == 0)) {
+         SSL_CTX *ctx = ctx_cache.entries[i].ctx;
+         pthread_mutex_unlock(&ctx_cache.lock);
+         return ctx;
+      }
+   }
+   // Built under the lock, so concurrent first connections share one.
+   SSL_CTX *ctx = new_ctx(c, verify, ca_pem);
+   char *key = NULL;
+   if (ctx && ca_pem) {
+      size_t n = strlen(ca_pem) + 1;
+      if ((key = NET_MALLOC(n)))
+         memcpy(key, ca_pem, n);
+   }
+   if (ctx && ctx_cache.n < CTX_CACHE_MAX && (key || !ca_pem)) {
+      ctx_cache.entries[ctx_cache.n].verify = verify;
+      ctx_cache.entries[ctx_cache.n].ca_pem = key;
+      ctx_cache.entries[ctx_cache.n].ctx = ctx;
+      ctx_cache.n++;
+   } else {
+      NET_FREE(key);
+      *owned = ctx != NULL;
+   }
+   pthread_mutex_unlock(&ctx_cache.lock);
+   return ctx;
+}
+
 static bool tls_start(net_conn *c, const char *host, const net_tls *opts,
                       int64_t deadline) {
    bool verify = !(opts && opts->insecure_skip_verify);
@@ -3115,46 +3215,16 @@ static bool tls_start(net_conn *c, const char *host, const net_tls *opts,
       return false;
    }
 
-   c->ctx = ssl.SSL_CTX_new(ssl.TLS_client_method());
-   if (!c->ctx) {
-      NET_CONN_FAIL(c, NET_ERR_TLS, "TLS: cannot create context");
+   bool owned;
+   SSL_CTX *ctx = shared_ctx(c, verify, opts ? opts->ca_pem : NULL, &owned);
+   if (!ctx)
       return false;
-   }
-   if (ssl.SSL_CTX_set_min_proto_version)
-      ssl.SSL_CTX_set_min_proto_version(c->ctx, TLS1_2_VERSION);
-   else
-      ssl.SSL_CTX_ctrl(c->ctx, SSL_CTRL_SET_MIN_PROTO_VERSION, TLS1_2_VERSION,
-                       NULL);
-   ssl.SSL_CTX_ctrl(c->ctx, SSL_CTRL_MODE,
-                    SSL_MODE_ENABLE_PARTIAL_WRITE |
-                        SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER,
-                    NULL);
-   ssl.SSL_CTX_set_verify(c->ctx, verify ? SSL_VERIFY_PEER : 0, NULL);
-   ssl.SSL_CTX_set_default_verify_paths(c->ctx);
-   // For systems whose libssl was built with another default directory.
-   static const char *const bundles[] = {
-       "/etc/ssl/cert.pem",                      // BSDs, Alpine, macOS
-       "/etc/ssl/certs/ca-certificates.crt",     // Debian, Ubuntu, Arch
-       "/etc/pki/tls/certs/ca-bundle.crt",       // Fedora, RHEL
-       "/etc/ssl/ca-bundle.pem",                 // openSUSE
-       "/usr/local/share/certs/ca-root-nss.crt", // FreeBSD ca_root_nss
-       NULL,
-   };
-   for (int i = 0; bundles[i]; i++) {
-      if (access(bundles[i], R_OK) == 0)
-         ssl.SSL_CTX_load_verify_locations(c->ctx, bundles[i], NULL);
-   }
-   if (ssl.ERR_clear_error)
-      ssl.ERR_clear_error();
+   if (owned)
+      c->ctx = ctx; // freed with the connection
 
-   c->ssl = ssl.SSL_new(c->ctx);
+   c->ssl = ssl.SSL_new(ctx);
    if (!c->ssl || !ssl.SSL_set_fd(c->ssl, c->fd)) {
       NET_CONN_FAIL(c, NET_ERR_TLS, "TLS: cannot create connection");
-      return false;
-   }
-   if (verify && opts && opts->ca_pem && add_ca_pem(c->ctx, opts->ca_pem) == 0) {
-      NET_CONN_FAIL(c, NET_ERR_CERT,
-                    "TLS: no certificate in ca_pem (or libssl can't read it)");
       return false;
    }
 
