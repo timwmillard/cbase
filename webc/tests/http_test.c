@@ -6,6 +6,7 @@
 #include "webc.h"
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <pthread.h>
 #include <signal.h>
@@ -808,6 +809,56 @@ static void test_dns_hang(void) {
 #endif
 }
 
+// A host whose first address never answers (its SYNs are dropped) is
+// still reached through the second within the connect timeout: each
+// address gets a share of it. *.blackhole.test (NET_TEST_HOOKS, the POSIX
+// backend) resolves to 127.0.0.2, then 127.0.0.1.
+static void test_blackhole_first(void) {
+#ifdef NET_TEST_HOOKS
+   // On 127.0.0.2, a listener that never accepts, with its queue filled:
+   // further connection attempts get no answer.
+   int silent = socket(AF_INET, SOCK_STREAM, 0);
+   struct sockaddr_in a = {0};
+   a.sin_family = AF_INET;
+   a.sin_port = htons((uint16_t)port);
+   inet_pton(AF_INET, "127.0.0.2", &a.sin_addr);
+   if (bind(silent, (struct sockaddr *)&a, sizeof(a)) != 0 ||
+       listen(silent, 0) != 0) {
+      fprintf(stderr, "  blackhole: no 127.0.0.2 here, skipped\n");
+      close(silent);
+      return;
+   }
+   int fill[4];
+   for (int i = 0; i < 4; i++) {
+      fill[i] = socket(AF_INET, SOCK_STREAM, 0);
+      fcntl(fill[i], F_SETFL, O_NONBLOCK);
+      connect(fill[i], (struct sockaddr *)&a, sizeof(a));
+   }
+   sleep_ms(200);
+
+   char url[96];
+   snprintf(url, sizeof(url), "http://x.blackhole.test:%d/length", port);
+   struct timespec t0, t1;
+   result r;
+   result_init(&r);
+   r.buffered = true;
+   clock_gettime(CLOCK_MONOTONIC, &t0);
+   http *h = get_url(url, &r, &(http_desc){.connect_timeout_ms = 2000});
+   CHECK(wait_result(&r, false));
+   clock_gettime(CLOCK_MONOTONIC, &t1);
+   long ms = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
+   CHECK(r.error_code == NET_OK && r.body && strcmp(r.body, "hello world") == 0);
+   CHECK(ms >= 900 && ms < 1800); // half the timeout on 127.0.0.2
+   if (r.error_code)
+      fprintf(stderr, "  blackhole: %s after %ld ms\n", r.error, ms);
+   http_free(h);
+   result_free(&r);
+   for (int i = 0; i < 4; i++)
+      close(fill[i]);
+   close(silent);
+#endif
+}
+
 static void test_sse_stream(void) {
    result r;
    result_init(&r);
@@ -925,6 +976,7 @@ int main(void) {
    test_keep_alive();
    test_host_limit();
    test_dns_hang();
+   test_blackhole_first();
    test_sse_stream();
    test_errors();
    test_free_mid_stream();

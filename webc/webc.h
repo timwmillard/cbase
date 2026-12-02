@@ -1061,6 +1061,21 @@ enum { NET_READ = 1, NET_WRITE = 2, NET_WAKE = 4 };
 
 static net_conn *net_conn_new(void);
 
+// (Network.framework picks and races addresses itself.)
+#if !defined(__APPLE__) || defined(NET_BACKEND_UNIX)
+// The deadline for one of the addresses a host name resolved to, with
+// left_addrs (>= 1) still to try, this one included: an even share of the
+// time left before deadline. -1 (none) stays -1; 0 once deadline has passed.
+static int64_t addr_deadline(int64_t deadline, size_t left_addrs) {
+   if (deadline < 0)
+      return -1;
+   int64_t now = net_now_ms();
+   if (deadline <= now)
+      return 0;
+   return now + (deadline - now) / (int64_t)left_addrs;
+}
+#endif
+
 // Resolves host and connects, then does the TLS handshake and verifies the
 // certificate against host when tls is set, with opts (may be NULL; must
 // outlive the connection). False with net_conn_error set.
@@ -2439,9 +2454,21 @@ static bool dial_tcp(net_conn *c, const char *host, int port,
    if (!resolve(c, host, port_str, deadline, &list))
       return false;
 
+   // Each address gets an even share of the time left, so one that never
+   // answers (a broken IPv6 route, say) can't use up the whole connect
+   // timeout before the next is tried; the last gets all that remains.
+   size_t n_addrs = 0;
+   for (struct addrinfo *a = list; a; a = a->ai_next)
+      n_addrs++;
    DWORD last = 0;
    bool timed_out = false;
-   for (struct addrinfo *a = list; a; a = a->ai_next) {
+   size_t tried = 0;
+   for (struct addrinfo *a = list; a; a = a->ai_next, tried++) {
+      int64_t attempt = addr_deadline(deadline, n_addrs - tried);
+      if (attempt == 0) {
+         timed_out = true; // the whole deadline has passed
+         break;
+      }
       SOCKET s = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
       if (s == INVALID_SOCKET) {
          last = (DWORD)WSAGetLastError();
@@ -2460,7 +2487,7 @@ static bool dial_tcp(net_conn *c, const char *host, int port,
       if (WSAGetLastError() == WSAEWOULDBLOCK) {
          int r;
          do // a wake-up while dialing means nothing yet
-            r = select_socket(c, false, true, deadline);
+            r = select_socket(c, false, true, attempt);
          while (r == NET_WAKE);
          int so_error = 0, len = sizeof(so_error);
          if (r > 0 &&
@@ -2477,14 +2504,13 @@ static bool dial_tcp(net_conn *c, const char *host, int port,
             return false; // cancelled; select_socket set the error
          }
          timed_out = r == 0;
-         last = (DWORD)so_error;
+         last = timed_out ? (DWORD)WSAETIMEDOUT : (DWORD)so_error;
       } else {
+         timed_out = false;
          last = (DWORD)WSAGetLastError();
       }
       closesocket(s);
       c->sock = INVALID_SOCKET;
-      if (timed_out)
-         break;
    }
    freeaddrinfo(list);
    if (timed_out) {
@@ -2926,7 +2952,26 @@ static void dns_run(void *arg) {
    }
 #endif
    struct addrinfo *list = NULL;
-   int gai = getaddrinfo(j->host, j->port, &dns_hints, &list);
+   int gai;
+#ifdef NET_TEST_HOOKS
+   // Two addresses, for the tests: *.blackhole.test is 127.0.0.2, where
+   // the tests' silent listener drops connections, then 127.0.0.1.
+   if (n > 15 && strcmp(j->host + n - 15, ".blackhole.test") == 0) {
+      struct addrinfo *second = NULL;
+      gai = getaddrinfo("127.0.0.2", j->port, &dns_hints, &list);
+      if (gai == 0 &&
+          (gai = getaddrinfo("127.0.0.1", j->port, &dns_hints, &second)) == 0) {
+         struct addrinfo *last = list;
+         while (last->ai_next)
+            last = last->ai_next;
+         last->ai_next = second; // freeaddrinfo walks the whole chain
+      } else if (list) {
+         freeaddrinfo(list);
+         list = NULL;
+      }
+   } else
+#endif
+      gai = getaddrinfo(j->host, j->port, &dns_hints, &list);
    pthread_mutex_lock(&j->lock);
    j->list = list;
    j->gai = gai;
@@ -3019,9 +3064,21 @@ static bool dial_tcp(net_conn *c, const char *host, int port,
    if (!resolve(c, host, port_str, deadline, &list))
       return false;
 
+   // Each address gets an even share of the time left, so one that never
+   // answers (a broken IPv6 route, say) can't use up the whole connect
+   // timeout before the next is tried; the last gets all that remains.
+   size_t n_addrs = 0;
+   for (struct addrinfo *a = list; a; a = a->ai_next)
+      n_addrs++;
    int last_errno = 0;
    bool timed_out = false;
-   for (struct addrinfo *a = list; a; a = a->ai_next) {
+   size_t tried = 0;
+   for (struct addrinfo *a = list; a; a = a->ai_next, tried++) {
+      int64_t attempt = addr_deadline(deadline, n_addrs - tried);
+      if (attempt == 0) {
+         timed_out = true; // the whole deadline has passed
+         break;
+      }
       int fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
       if (fd < 0) {
          last_errno = errno;
@@ -3042,7 +3099,7 @@ static bool dial_tcp(net_conn *c, const char *host, int port,
       if (errno == EINPROGRESS) {
          int r;
          do // a wake-up while dialing means nothing yet
-            r = poll_socket(c, POLLOUT, deadline);
+            r = poll_socket(c, POLLOUT, attempt);
          while (r == NET_WAKE);
          int so_error = 0;
          socklen_t len = sizeof(so_error);
@@ -3059,14 +3116,13 @@ static bool dial_tcp(net_conn *c, const char *host, int port,
             return false; // cancelled; poll_socket set the error
          }
          timed_out = r == 0;
-         last_errno = so_error;
+         last_errno = timed_out ? ETIMEDOUT : so_error;
       } else {
+         timed_out = false;
          last_errno = errno;
       }
       close(fd);
       c->fd = -1;
-      if (timed_out)
-         break;
    }
    freeaddrinfo(list);
    if (timed_out)
