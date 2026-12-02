@@ -1492,7 +1492,11 @@ static long net_conn_read(net_conn *c, void *buf, size_t n) {
    } else {
       r = NET_CONN_AGAIN;
    }
-   bool receive = claim_receive(c);
+   // Receive more only once what is buffered is nearly used up: the reader
+   // takes 16 KiB at a time, a receive brings up to 64 KiB, and receiving
+   // on every read let a fast peer fill memory faster than a slow consumer
+   // (on_data, on_message) drained it. TCP's window does the rest.
+   bool receive = c->in_len - c->in_pos < RECEIVE_MAX && claim_receive(c);
    pthread_mutex_unlock(&c->lock);
    if (receive)
       issue_receive(c);
