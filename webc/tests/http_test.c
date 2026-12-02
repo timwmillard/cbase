@@ -701,6 +701,16 @@ static void test_keep_alive(void) {
    result_free(&r);
    CHECK(first[0] && strcmp(first, second) == 0);
 
+   // http_close_idle lets the kept connection go: the next request opens
+   // a new one.
+   http_close_idle();
+   result_init(&r);
+   h = get_buffered("/conn", &r, 0);
+   CHECK(wait_result(&r, false));
+   CHECK(r.body && strcmp(r.body, second) != 0);
+   http_free(h);
+   result_free(&r);
+
    // The server closes a connection that looked reusable: the next request
    // still works (on a new connection).
    for (int i = 0; i < 3; i++) {
@@ -929,6 +939,7 @@ int main(void) {
    test_errors();
    test_free_mid_stream();
    sleep_ms(50); // let freed requests' threads finish, for leak checkers
+   http_close_idle();
    if (failures) {
       fprintf(stderr, "%d failure(s)\n", failures);
       return 1;
