@@ -3527,31 +3527,81 @@ static int http_parse_head(const char *buf, size_t len, bool head_request,
    h->headers = line_end + 2;
    h->headers_len = (size_t)(end - h->headers);
 
-   size_t te_len, vlen;
-   const char *te = http_header_find(h->headers, h->headers_len,
-                                     "transfer-encoding", &te_len);
-   const char *cl =
-       http_header_find(h->headers, h->headers_len, "content-length", &vlen);
+   bool te = false, cl = false;
+   int te_codings = 0;
+   uint64_t length = 0;
+   const char *v;
+   size_t vlen, off = 0;
+   // Every Transfer-Encoding line: together they must say just "chunked"
+   // (the library decodes no other coding, and a server that sends one
+   // before chunked would hand the caller undecoded bytes).
+   while ((v = http_header_find(h->headers + off, h->headers_len - off,
+                                "transfer-encoding", &vlen))) {
+      off = (size_t)(v + vlen - h->headers);
+      te = true;
+      for (size_t i = 0; i < vlen;) {
+         size_t j = i;
+         while (j < vlen && v[j] != ',')
+            j++;
+         size_t a = i, b = j;
+         while (a < b && (v[a] == ' ' || v[a] == '\t'))
+            a++;
+         while (b > a && (v[b - 1] == ' ' || v[b - 1] == '\t'))
+            b--;
+         if (b > a) {
+            te_codings++;
+            if (b - a != 7 || !http_value_has(v + a, 7, "chunked"))
+               te_codings = 100; // anything else: unsupported
+         }
+         i = j + 1;
+      }
+   }
+   // Every Content-Length line, and every value in a list ("5, 5"), must be
+   // the same number: differing lengths make the body's end ambiguous.
+   off = 0;
+   while ((v = http_header_find(h->headers + off, h->headers_len - off,
+                                "content-length", &vlen))) {
+      off = (size_t)(v + vlen - h->headers);
+      for (size_t i = 0; i <= vlen;) {
+         size_t j = i;
+         while (j < vlen && v[j] != ',')
+            j++;
+         size_t a = i, b = j;
+         while (a < b && (v[a] == ' ' || v[a] == '\t'))
+            a++;
+         while (b > a && (v[b - 1] == ' ' || v[b - 1] == '\t'))
+            b--;
+         if (a == b)
+            goto bad_length;
+         uint64_t n = 0;
+         for (size_t k = a; k < b; k++) {
+            if (!isdigit((unsigned char)v[k]) || n > (UINT64_MAX - 9) / 10)
+               goto bad_length;
+            n = n * 10 + (uint64_t)(v[k] - '0');
+         }
+         if (cl && n != length) {
+            snprintf(err, err_cap, "conflicting Content-Length headers");
+            return -1;
+         }
+         cl = true;
+         length = n;
+         i = j + 1;
+      }
+   }
+
    if (head_request || h->status < 200 || h->status == 204 ||
        h->status == 304) {
       h->body = HTTP_BODY_NONE;
    } else if (te) {
-      if (!http_value_has(te, te_len, "chunked")) {
+      // Transfer-Encoding wins over Content-Length (RFC 9112 6.3).
+      if (te_codings != 1) {
          snprintf(err, err_cap, "unsupported transfer encoding");
          return -1;
       }
       h->body = HTTP_BODY_CHUNKED;
    } else if (cl) {
-      uint64_t n = 0;
-      if (vlen == 0)
-         goto bad_length;
-      for (size_t i = 0; i < vlen; i++) {
-         if (!isdigit((unsigned char)cl[i]) || n > (UINT64_MAX - 9) / 10)
-            goto bad_length;
-         n = n * 10 + (uint64_t)(cl[i] - '0');
-      }
-      h->body = n ? HTTP_BODY_LENGTH : HTTP_BODY_NONE;
-      h->length = n;
+      h->body = length ? HTTP_BODY_LENGTH : HTTP_BODY_NONE;
+      h->length = length;
    } else {
       h->body = HTTP_BODY_CLOSE;
    }
@@ -5382,9 +5432,10 @@ static void conn_error(http *h, const char *doing, net_error *err) {
 }
 
 // Delivers the body bytes in buf. False with err set if the body is
-// malformed.
+// malformed. *extra counts bytes after the end of the body: a server that
+// sends more than it framed can't have its connection reused.
 static bool decode(http *h, http_body *b, const char *buf, size_t len,
-                   net_error *err) {
+                   size_t *extra, net_error *err) {
    while (len && !b->done) {
       const char *data;
       size_t data_len;
@@ -5398,6 +5449,7 @@ static bool decode(http *h, http_body *b, const char *buf, size_t len,
       buf += used;
       len -= (size_t)used;
    }
+   *extra += len;
    return true;
 }
 
@@ -5865,8 +5917,9 @@ static void request(http *h, net_error *err) {
       goto out;
    }
    http_body b;
+   size_t extra = 0;
    http_body_init(&b, &hd);
-   if (!decode(h, &b, buf + used, len - used, err))
+   if (!decode(h, &b, buf + used, len - used, &extra, err))
       goto out;
    while (!b.done) {
       long r = net_conn_read_some(c, buf, READ_SIZE, idle_deadline(h));
@@ -5880,10 +5933,10 @@ static void request(http *h, net_error *err) {
          conn_error(h, "reading the response", err);
          break;
       }
-      if (!decode(h, &b, buf, (size_t)r, err))
+      if (!decode(h, &b, buf, (size_t)r, &extra, err))
          break;
    }
-   keep = b.done && !err->code && b.kind != HTTP_BODY_CLOSE &&
+   keep = b.done && !err->code && !extra && b.kind != HTTP_BODY_CLOSE &&
           hd.version == 11 && !says_close(&hd);
 out:
    NET_FREE(buf);

@@ -486,6 +486,39 @@ static void test_http_head(void) {
    r = "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\n";
    CHECK(http_parse_head(r, strlen(r), false, &h, &used, err, sizeof(err)) ==
          -1);
+
+   // Content-Length: repeats must agree, also inside a list.
+   r = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Length: 10\r\n\r\n";
+   CHECK(http_parse_head(r, strlen(r), false, &h, &used, err, sizeof(err)) ==
+         -1);
+   CHECK(strstr(err, "conflicting") != NULL);
+   r = "HTTP/1.1 200 OK\r\nContent-Length: 5, 6\r\n\r\n";
+   CHECK(http_parse_head(r, strlen(r), false, &h, &used, err, sizeof(err)) ==
+         -1);
+   r = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 5, 5\r\n\r\n";
+   CHECK(http_parse_head(r, strlen(r), false, &h, &used, err, sizeof(err)) ==
+         1);
+   CHECK(h.body == HTTP_BODY_LENGTH && h.length == 5);
+   r = "HTTP/1.1 200 OK\r\nContent-Length: 5,\r\n\r\n";
+   CHECK(http_parse_head(r, strlen(r), false, &h, &used, err, sizeof(err)) ==
+         -1);
+
+   // Transfer-Encoding: only "chunked" alone, across every line.
+   r = "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n";
+   CHECK(http_parse_head(r, strlen(r), false, &h, &used, err, sizeof(err)) ==
+         -1);
+   r = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n"
+       "Transfer-Encoding: gzip\r\n\r\n";
+   CHECK(http_parse_head(r, strlen(r), false, &h, &used, err, sizeof(err)) ==
+         -1);
+   r = "HTTP/1.1 200 OK\r\nTransfer-Encoding: notchunked\r\n\r\n";
+   CHECK(http_parse_head(r, strlen(r), false, &h, &used, err, sizeof(err)) ==
+         -1);
+   r = "HTTP/1.1 200 OK\r\nTransfer-Encoding:  CHUNKED \r\n"
+       "Content-Length: 9\r\n\r\n";
+   CHECK(http_parse_head(r, strlen(r), false, &h, &used, err, sizeof(err)) ==
+         1);
+   CHECK(h.body == HTTP_BODY_CHUNKED);
 }
 
 // Decodes body with b, feeding step bytes at a time; returns the body.
