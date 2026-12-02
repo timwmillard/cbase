@@ -5642,8 +5642,11 @@ static bool exchange(http *h, char *buf, size_t *len, size_t *used,
              *len >= HTTP_HEAD_MAX ? NET_ERR_TOO_LARGE : NET_ERR_PROTOCOL;
          return false;
       }
-      if (ok > 0 && hd->status >= 100 && hd->status < 200) {
+      if (ok > 0 && hd->status >= 100 && hd->status < 200 &&
+          hd->status != 101) {
          // An interim answer (100 Continue, 103 Early Hints): skip it.
+         // 101 Switching Protocols is final: the connection now speaks
+         // something else.
          memmove(buf, buf + *used, *len - *used);
          *len -= *used;
          continue;
@@ -5884,6 +5887,7 @@ static void request(http *h, net_error *err) {
          break;
    }
    keep = b.done && !err->code && b.kind != HTTP_BODY_CLOSE &&
+          hd.status != 101 && // the connection left HTTP
           hd.version == 11 && !says_close(&hd);
 out:
    NET_FREE(buf);
