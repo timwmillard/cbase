@@ -1842,17 +1842,17 @@ static int select_socket(net_conn *c, bool rd, bool wr, int64_t deadline) {
          tv.tv_usec = (long)(left % 1000) * 1000;
          ptv = &tv;
       }
-      fd_set rs, websocket, es;
+      fd_set rs, ws, es;
       FD_ZERO(&rs);
-      FD_ZERO(&websocket);
+      FD_ZERO(&ws);
       FD_ZERO(&es);
       FD_SET(c->wake, &rs);
       if (rd)
          FD_SET(c->sock, &rs);
       if (wr)
-         FD_SET(c->sock, &websocket);
+         FD_SET(c->sock, &ws);
       FD_SET(c->sock, &es);
-      int r = select(0, &rs, &websocket, &es, ptv);
+      int r = select(0, &rs, &ws, &es, ptv);
       if (r == SOCKET_ERROR) {
          win_error(c, NET_ERR_CLOSED, "select", (DWORD)WSAGetLastError());
          return NET_CONN_ERR;
@@ -1864,7 +1864,7 @@ static int select_socket(net_conn *c, bool rd, bool wr, int64_t deadline) {
             continue;
          ready |= NET_WAKE;
       }
-      if (FD_ISSET(c->sock, &rs) || FD_ISSET(c->sock, &websocket) ||
+      if (FD_ISSET(c->sock, &rs) || FD_ISSET(c->sock, &ws) ||
           FD_ISSET(c->sock, &es))
          ready |= NET_READ | NET_WRITE;
       if (ready)
@@ -3186,11 +3186,11 @@ static bool tls_start(net_conn *c, const char *host, const net_tls *opts,
       short want = 0;
       long res = tls_result(c, r, &want);
       if (res != NET_CONN_AGAIN) {
-         long verify = ssl.SSL_get_verify_result(c->ssl);
-         if (verify != 0)
+         long verdict = ssl.SSL_get_verify_result(c->ssl);
+         if (verdict != 0)
             NET_CONN_FAIL(c, NET_ERR_CERT, "TLS: certificate verify failed: %s",
                      ssl.X509_verify_cert_error_string
-                         ? ssl.X509_verify_cert_error_string(verify)
+                         ? ssl.X509_verify_cert_error_string(verdict)
                          : "see X509_V_ERR codes");
          else if (res == NET_CONN_EOF)
             NET_CONN_FAIL(c, NET_ERR_TLS,
