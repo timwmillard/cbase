@@ -154,7 +154,9 @@ typedef struct {
 
 // How to send it; one desc can serve many requests.
 typedef struct {
-   int connect_timeout_ms; // 0 = default (10 s)
+   // 0 = default (10 s). Also bounds the wait for a free connection when
+   // NET_MAX_PER_HOST requests to the host are already running.
+   int connect_timeout_ms;
    int idle_timeout_ms;    // 0 = default (120 s), -1 = none
    int timeout_ms;         // the whole request, redirects included; 0 = none
    size_t max_body_size;   // buffered mode: 0 = default (64 MiB)
@@ -5514,6 +5516,10 @@ static bool pool_acquire(http *h, net_conn **reused, net_error *err) {
    net_conn *expired[8];
    size_t n_expired;
    bool ok = false;
+   // Waiting for a slot counts as connecting: without a total timeout, a
+   // request queued behind NET_MAX_PER_HOST long ones (streams, say) would
+   // otherwise wait for as long as they last.
+   int64_t give_up = capped(h, net_now_ms() + h->connect_timeout_ms);
    net_slock_lock(&pool.lock);
    n_expired = pool_expire(expired, 8);
    for (;;) {
@@ -5542,7 +5548,15 @@ static bool pool_acquire(http *h, net_conn **reused, net_error *err) {
          total_timeout(h, err);
          break;
       }
-      net_scond_wait(&pool.cond, &pool.lock, h->end);
+      if (net_now_ms() >= give_up) {
+         net_error_set(err, NET_ERR_TIMEOUT,
+                       "no free connection to %s:%d within %d ms (%d "
+                       "requests to it already running)",
+                       h->url.host, h->url.port, h->connect_timeout_ms,
+                       NET_MAX_PER_HOST);
+         break;
+      }
+      net_scond_wait(&pool.cond, &pool.lock, give_up);
    }
    net_slock_unlock(&pool.lock);
    free_conns(expired, n_expired);
