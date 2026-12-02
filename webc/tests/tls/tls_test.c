@@ -47,11 +47,19 @@ static void on_done(http *h, const http_response *res, const net_error *err,
 
 static char url[64];
 
+static result get_path(net_tls tls, const char *path);
+
 static result get(net_tls tls) {
+   return get_path(tls, "/");
+}
+
+static result get_path(net_tls tls, const char *path) {
+   char full[96];
+   snprintf(full, sizeof(full), "%s%s", url, path + 1);
    result r = {.m = PTHREAD_MUTEX_INITIALIZER, .c = PTHREAD_COND_INITIALIZER};
    http *h = http_start(&(http_desc){.on_done = on_done, .user_data = &r,
                                      .tls = tls, .timeout_ms = 10000},
-                        &(http_request){.url = url});
+                        &(http_request){.url = full});
    CHECK(h != NULL);
    pthread_mutex_lock(&r.m);
    while (!r.done)
@@ -104,6 +112,17 @@ int main(int argc, char **argv) {
 
    r = get((net_tls){.ca_pem = "not a certificate"});
    CHECK(r.code == NET_ERR_CERT);
+
+   // A body that runs until the connection closes: complete only if the
+   // server ended TLS properly (close_notify), else possibly truncated.
+   r = get_path((net_tls){.ca_pem = ca}, "/until-close-clean");
+   CHECK(r.code == NET_OK && strcmp(r.body, "secure until close") == 0);
+   if (r.code)
+      fprintf(stderr, "  until-close-clean: %d %s\n", r.code, r.error);
+   r = get_path((net_tls){.ca_pem = ca}, "/until-close");
+   CHECK(r.code == NET_ERR_CLOSED && strstr(r.error, "truncated") != NULL);
+   if (r.code != NET_ERR_CLOSED)
+      fprintf(stderr, "  until-close: %d %s\n", r.code, r.error);
 
    free(ca);
    free(other);
