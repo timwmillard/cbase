@@ -1,6 +1,13 @@
 #define WEBC_IMPLEMENTATION
 #include "webc.h"
 
+// The implementation's internal constants stay inside it.
+#if defined(DEFAULT_MAX) || defined(READ_SIZE) || defined(SEND_LIMIT) ||     \
+    defined(NET_DEFAULT_MAX) || defined(NET_READ_SIZE) ||                    \
+    defined(NET_POOL_IDLE_MS) || defined(NET_TLS_FLAGS)
+#error "webc.h left an internal macro defined"
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
