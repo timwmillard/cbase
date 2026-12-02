@@ -21,6 +21,24 @@ static void hex(const uint8_t *b, size_t n, char *out) {
       snprintf(out + i * 2, 3, "%02x", b[i]);
 }
 
+// net_url_parse for URLs a test parses one after another into the same
+// variable: their paths are freed at the end, for leak checkers.
+static char *kept[64];
+static size_t n_kept;
+
+static int parse_kept(const char *url, net_url *u) {
+   int rc = net_url_parse(url, u);
+   if (rc == 0 && n_kept < sizeof(kept) / sizeof(kept[0]))
+      kept[n_kept++] = u->path;
+   return rc;
+}
+
+static void free_kept(void) {
+   for (size_t i = 0; i < n_kept; i++)
+      free(kept[i]);
+   n_kept = 0;
+}
+
 // Resolves ref against base and checks the formatted result (NULL: fails).
 static void check_resolve(const char *base, const char *ref, const char *want) {
    net_url b, u;
@@ -38,6 +56,7 @@ static void check_resolve(const char *base, const char *ref, const char *want) {
               rc == 0 ? got : "(fail)", want ? want : "(fail)");
       failures++;
    }
+   net_url_free(&b);
 }
 
 // Paths have no fixed limit (long GET query strings).
@@ -114,55 +133,55 @@ static void test_url_resolve(void) {
    check_resolve(b, "http://", NULL);
 
    net_url x, y;
-   net_url_parse("http://A.com/x", &x);
-   net_url_parse("http://a.COM:80/y", &y);
+   parse_kept("http://A.com/x", &x);
+   parse_kept("http://a.COM:80/y", &y);
    CHECK(net_url_same_origin(&x, &y));
-   net_url_parse("https://a.com/x", &y);
+   parse_kept("https://a.com/x", &y);
    CHECK(!net_url_same_origin(&x, &y));
-   net_url_parse("http://a.com:81/x", &y);
+   parse_kept("http://a.com:81/x", &y);
    CHECK(!net_url_same_origin(&x, &y));
 }
 
 static void test_url(void) {
    net_url u;
-   CHECK(net_url_parse("wss://example.com/socket?vsn=2.0.0", &u) == 0);
+   CHECK(parse_kept("wss://example.com/socket?vsn=2.0.0", &u) == 0);
    CHECK(u.secure && u.port == 443);
    CHECK(strcmp(u.host, "example.com") == 0);
    CHECK(strcmp(u.path, "/socket?vsn=2.0.0") == 0);
 
-   CHECK(net_url_parse("WS://localhost:4000", &u) == 0);
+   CHECK(parse_kept("WS://localhost:4000", &u) == 0);
    CHECK(!u.secure && u.port == 4000 && strcmp(u.path, "/") == 0);
 
-   CHECK(net_url_parse("ws://host?x=1#frag", &u) == 0);
+   CHECK(parse_kept("ws://host?x=1#frag", &u) == 0);
    CHECK(strcmp(u.path, "/?x=1") == 0);
 
-   CHECK(net_url_parse("ws://[::1]:8080/a", &u) == 0);
+   CHECK(parse_kept("ws://[::1]:8080/a", &u) == 0);
    CHECK(u.ipv6 && strcmp(u.host, "::1") == 0 && u.port == 8080);
 
    char host[300];
    CHECK(net_url_host_header(&u, host, sizeof(host)) > 0);
    CHECK(strcmp(host, "[::1]:8080") == 0);
-   CHECK(net_url_parse("wss://example.com:443/", &u) == 0);
+   CHECK(parse_kept("wss://example.com:443/", &u) == 0);
    CHECK(net_url_host_header(&u, host, sizeof(host)) > 0);
    CHECK(strcmp(host, "example.com") == 0);
 
-   CHECK(net_url_parse("https://api.openai.com/v1/chat/completions", &u) == 0);
+   CHECK(parse_kept("https://api.openai.com/v1/chat/completions", &u) == 0);
    CHECK(u.scheme == NET_HTTP && u.secure && u.port == 443);
    CHECK(strcmp(u.path, "/v1/chat/completions") == 0);
-   CHECK(net_url_parse("http://localhost:11434", &u) == 0);
+   CHECK(parse_kept("http://localhost:11434", &u) == 0);
    CHECK(u.scheme == NET_HTTP && !u.secure && u.port == 11434);
-   CHECK(net_url_parse("HTTP://h/", &u) == 0 && u.port == 80);
-   CHECK(net_url_parse("wss://h/", &u) == 0 && u.scheme == NET_WS);
+   CHECK(parse_kept("HTTP://h/", &u) == 0 && u.port == 80);
+   CHECK(parse_kept("wss://h/", &u) == 0 && u.scheme == NET_WS);
 
-   CHECK(net_url_parse("ftp://example.com", &u) == -1);
-   CHECK(net_url_parse("https:/example.com", &u) == -1);
-   CHECK(net_url_parse("ws://", &u) == -1);
-   CHECK(net_url_parse("ws://host:0", &u) == -1);
-   CHECK(net_url_parse("ws://host:65536", &u) == -1);
-   CHECK(net_url_parse("ws://host:", &u) == -1);
-   CHECK(net_url_parse("ws://user@host", &u) == -1);
-   CHECK(net_url_parse("ws://[::1", &u) == -1);
-   CHECK(net_url_parse("ws://host/a b", &u) == -1);
+   CHECK(parse_kept("ftp://example.com", &u) == -1);
+   CHECK(parse_kept("https:/example.com", &u) == -1);
+   CHECK(parse_kept("ws://", &u) == -1);
+   CHECK(parse_kept("ws://host:0", &u) == -1);
+   CHECK(parse_kept("ws://host:65536", &u) == -1);
+   CHECK(parse_kept("ws://host:", &u) == -1);
+   CHECK(parse_kept("ws://user@host", &u) == -1);
+   CHECK(parse_kept("ws://[::1", &u) == -1);
+   CHECK(parse_kept("ws://host/a b", &u) == -1);
 }
 
 static void test_sha1_base64(void) {
@@ -211,7 +230,7 @@ static void test_handshake(void) {
    CHECK(strcmp(key, "dGhlIHNhbXBsZSBub25jZQ==") == 0);
 
    net_url u;
-   net_url_parse("ws://example.com:8080/chat", &u);
+   parse_kept("ws://example.com:8080/chat", &u);
    const char *headers[] = {"Authorization: Bearer x", NULL};
    const char *protocols[] = {"chat", "superchat", NULL};
    char req[1024];
@@ -393,7 +412,7 @@ static void test_fragments_and_control(void) {
 
 static void test_http_request(void) {
    net_url u;
-   net_url_parse("https://api.example.com/v1/chat?x=1", &u);
+   parse_kept("https://api.example.com/v1/chat?x=1", &u);
    const char *headers[] = {"Authorization: Bearer k",
                             "Content-Type: application/json", NULL};
    char req[1024];
@@ -622,6 +641,7 @@ int main(void) {
    test_http_head();
    test_http_body();
    test_sse();
+   free_kept();
    if (failures) {
       fprintf(stderr, "%d failure(s)\n", failures);
       return 1;
