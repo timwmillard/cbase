@@ -336,6 +336,9 @@ static void test_fragments_and_control(void) {
                    2,    'l', 'o', 0x88, 5,   0x03, 0xE8, 'b', 'y', 'e'};
    websocket_reader r;
    websocket_reader_init(&r, false, 1024);
+   // Nothing yet: the buffer isn't allocated (UBSan checks the memcpy).
+   CHECK(websocket_reader_feed(&r, NULL, 0));
+   CHECK(websocket_reader_next(&r).type == WEBSOCKET_EV_NONE);
    websocket_reader_feed(&r, in, sizeof(in));
    websocket_event ev = websocket_reader_next(&r);
    CHECK(ev.type == WEBSOCKET_EV_PING && ev.len == 2 &&
