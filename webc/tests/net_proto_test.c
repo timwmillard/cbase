@@ -606,6 +606,46 @@ static void test_sse(void) {
                              .on_event = on_sse, .user_data = &l, .max = 16});
    CHECK(!event_source_feed(&p, "data: 0123456789abcdef\n", 23));
    event_source_free(&p);
+
+   // A UTF-8 BOM opening the stream is skipped, however it is split; one
+   // later on is just text (here it spoils a field name).
+   const char *bom = "\xEF\xBB\xBF" "data: a\n\n"
+                     "\xEF\xBB\xBF" "data: b\n\n" "data: c\n\n";
+   size_t bom_len = strlen(bom);
+   for (size_t step = 1; step <= 4; step++) {
+      l = (event_source_log){0};
+      event_source_init(&p, &(event_source_desc){.on_event = on_sse,
+                                                 .user_data = &l});
+      for (size_t i = 0; i < bom_len; i += step) {
+         size_t k = bom_len - i < step ? bom_len - i : step;
+         CHECK(event_source_feed(&p, bom + i, k));
+      }
+      CHECK(strcmp(l.log, "[message||a][message||c]") == 0);
+      event_source_free(&p);
+   }
+   // Bytes that only start like a BOM are kept.
+   l = (event_source_log){0};
+   event_source_init(&p, &(event_source_desc){.on_event = on_sse,
+                                              .user_data = &l});
+   CHECK(event_source_feed(&p, "\xEF\xBB", 2));
+   const char *rest = "x: 1\ndata: d\n\n";
+   CHECK(event_source_feed(&p, rest, strlen(rest)));
+   CHECK(strcmp(l.log, "[message||d]") == 0 && p.line_len == 0);
+   event_source_free(&p);
+
+   // Event names are kept whole, however long.
+   char long_stream[256], name[101];
+   memset(name, 'e', 100);
+   name[100] = '\0';
+   snprintf(long_stream, sizeof(long_stream), "event: %s\ndata: x\n\n", name);
+   l = (event_source_log){0};
+   event_source_init(&p, &(event_source_desc){.on_event = on_sse,
+                                              .user_data = &l});
+   CHECK(event_source_feed(&p, long_stream, strlen(long_stream)));
+   char want[256];
+   snprintf(want, sizeof(want), "[%s||x]", name);
+   CHECK(strcmp(l.log, want) == 0);
+   event_source_free(&p);
 }
 
 int main(void) {
