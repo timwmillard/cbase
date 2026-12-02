@@ -66,7 +66,10 @@ static char *slurp(const char *path) {
    if (!f)
       return NULL;
    char *s = calloc(1, 1 << 16);
-   fread(s, 1, (1 << 16) - 1, f);
+   if (s && fread(s, 1, (1 << 16) - 1, f) == 0) {
+      free(s);
+      s = NULL;
+   }
    fclose(f);
    return s;
 }
