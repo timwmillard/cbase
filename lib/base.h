@@ -302,12 +302,35 @@ bool string_cut(string s, string sep, string *before, string *after);
 // yields s whole. Exhaustion is marked by setting s->data to NULL, so a
 // string whose data is NULL yields nothing (string_each_split treats it as
 // "" instead).
+//   string rest = S("a,b,c"), tok;
+//   while (string_split_next(&rest, S(","), &tok))
+//      printf(STR_FMT "\n", STR_ARG(tok));        // a, b, c
+//   // Grab the first field, keep the remainder:
+//   string line = S("GET /index.html HTTP/1.1"), method;
+//   string_split_next(&line, S(" "), &method);    // method = "GET",
+//                                                 // line = "/index.html ..."
 bool string_split_next(string *s, string sep, string *token);
 
-// Loop over the tokens of a string without allocating:
-//   string_each_split(line, S("\n"), contents) { ... line ... }
-// input and sep are evaluated once / per token respectively; loops nest as
-// long as the token names differ.
+// Loop over the tokens of a string without allocating. `tok` names a new
+// `string` variable scoped to the loop body; it is a slice into `input`.
+//   string_each_split(word, S(" "), S("the quick fox")) {
+//      printf("[" STR_FMT "]\n", STR_ARG(word));  // [the] [quick] [fox]
+//   }
+//
+//   // Lines of a file, then comma-separated fields of each line (nested
+//   // loops need distinct token names):
+//   string contents = string_read_file(&a, "data.csv");
+//   string_each_split(line, S("\n"), contents) {
+//      line = string_trim(line);
+//      if (line.len == 0) continue;               // skip blank lines
+//      string_each_split(field, S(","), line) {
+//         printf(STR_FMT "\t", STR_ARG(field));
+//      }
+//      printf("\n");
+//   }
+//
+// break and continue work as in any for loop. input is evaluated once and
+// sep once per token.
 #define string_each_split(tok, sep, input)                                     \
    for (string tok##_rest_ = string_split_init(input), tok;                    \
         string_split_next(&tok##_rest_, (sep), &tok);)
