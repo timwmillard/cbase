@@ -4452,6 +4452,7 @@ static websocket_event websocket_reader_next(websocket_reader *r) {
 #define DEFAULT_PING_INTERVAL_MS   30000
 #define DEFAULT_MAX_MESSAGE        (16u << 20)
 #define CLOSE_TIMEOUT_MS           5000
+#define NET_WS_READS_PER_TURN          8 // of 16 KiB, between writes and timers
 
 struct websocket {
    void (*on_open)(websocket *w, const char *protocol, const http_response *res,
@@ -4768,8 +4769,10 @@ static void run_open(websocket *w, int *code, char *reason, net_error *err) {
          break;
       }
 
-      // Read whatever is there.
-      for (;;) {
+      // Read what is there, but at most NET_WS_READS_PER_TURN buffers before
+      // going round again: a peer that keeps the socket readable must not
+      // hold up our writes (pongs, sends, the close) or the timers.
+      for (int reads = 0; reads < NET_WS_READS_PER_TURN; reads++) {
          uint8_t buf[16384];
          long n = net_conn_read(w->conn, buf, sizeof(buf));
          if (n == NET_CONN_AGAIN)
