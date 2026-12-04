@@ -198,6 +198,14 @@ http *http_start(const http_desc *desc, const http_request *req);
 // start.
 void http_free(http *h);
 
+// Closes the connections kept open for reuse (keep-alive) to every host.
+// They are closed on their own after 30 s idle, but only when a later
+// request comes along; call this to let them go now, e.g. before exiting
+// (so leak checkers stay quiet) or after the network changed. Requests
+// that are running keep their connections. Any thread. A no-op in the
+// browser.
+void http_close_idle(void);
+
 // The value of a response header (case-insensitive name), or NULL. Not
 // NUL-terminated: *len is its length. Valid during on_response and on_done.
 const char *http_header(const http_response *res, const char *name,
@@ -5675,15 +5683,16 @@ static pool_host *pool_find(const char *host, int port, bool tls,
    return p;
 }
 
-// pool.lock held. Moves idle connections past POOL_IDLE_MS into out (up to
-// cap; the rest go next time) and drops unused entries. Returns how many.
-static size_t pool_expire(net_conn **out, size_t cap) {
+// pool.lock held. Moves idle connections past POOL_IDLE_MS (all of them
+// with all) into out (up to cap; the rest go next time) and drops unused
+// entries. Returns how many.
+static size_t pool_expire(net_conn **out, size_t cap, bool all) {
    int64_t now = net_now_ms();
    size_t n = 0;
    for (size_t i = 0; i < pool.n;) {
       pool_host *p = &pool.hosts[i];
       for (int k = 0; k < p->n_idle && n < cap;) {
-         if (now - p->idle_since[k] < POOL_IDLE_MS) {
+         if (!all && now - p->idle_since[k] < POOL_IDLE_MS) {
             k++;
             continue;
          }
@@ -5727,7 +5736,7 @@ static bool pool_acquire(http *h, net_conn **reused, net_error *err) {
    // otherwise wait for as long as they last.
    int64_t give_up = capped(h, net_now_ms() + h->connect_timeout_ms);
    net_slock_lock(&pool.lock);
-   n_expired = pool_expire(expired, 8);
+   n_expired = pool_expire(expired, 8, false);
    for (;;) {
       if (is_aborted(h)) {
          net_error_set(err, NET_ERR_CANCELLED, "cancelled");
@@ -5796,6 +5805,23 @@ static void pool_release(http *h, net_conn *keep) {
    net_scond_broadcast(&pool.cond);
    net_slock_unlock(&pool.lock);
    net_conn_free(keep);
+}
+
+void http_close_idle(void) {
+   for (;;) {
+      net_conn *idle[16];
+      net_slock_lock(&pool.lock);
+      size_t n = pool_expire(idle, 16, true);
+      if (pool.n == 0) { // nothing left: the table too, for leak checkers
+         NET_FREE(pool.hosts);
+         pool.hosts = NULL;
+         pool.cap = 0;
+      }
+      net_slock_unlock(&pool.lock);
+      free_conns(idle, n); // outside the lock: TLS may say goodbye
+      if (n < 16)
+         return;
+   }
 }
 
 // Wakes requests waiting for a slot, so a freed one notices.
@@ -6567,6 +6593,10 @@ void http_free(http *h) {
    NET_FREE(h->head);
    NET_FREE(h->body);
    NET_FREE(h);
+}
+
+void http_close_idle(void) {
+   // The browser keeps its own connections.
 }
 
 #endif // __EMSCRIPTEN__

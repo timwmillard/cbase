@@ -226,7 +226,8 @@ static void on_data(http *h, const char *data, size_t len, void *ud) {
   change it), the rest wait their turn, and connections are kept alive and
   reused for 30 s. A kept connection the server has closed is detected
   before reuse; an idempotent request (not POST) that fails on one is sent
-  again once on a new connection.
+  again once on a new connection. `http_close_idle()` closes the kept
+  connections now (before exiting, or after the network changed).
 - Your `Host` and `User-Agent` replace the library's; `Content-Length`,
   `Transfer-Encoding` and `Connection` are dropped, since the library frames
   the body itself. In a WebSocket handshake only `Host` can be replaced.
