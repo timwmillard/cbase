@@ -124,8 +124,14 @@ int main(int argc, char **argv) {
    if (r.code)
       fprintf(stderr, "  until-close-clean: %d %s\n", r.code, r.error);
    r = get_path((net_tls){.ca_pem = ca}, "/until-close");
+#if defined(__APPLE__) && !defined(NET_BACKEND_UNIX)
+   // Network.framework reports both closes the same way (complete, no
+   // error), so this backend can't flag the missing close_notify.
+   CHECK(r.code == NET_OK && strcmp(r.body, "secure until close") == 0);
+#else
    CHECK(r.code == NET_ERR_CLOSED && strstr(r.error, "truncated") != NULL);
-   if (r.code != NET_ERR_CLOSED)
+#endif
+   if (r.code && r.code != NET_ERR_CLOSED)
       fprintf(stderr, "  until-close: %d %s\n", r.code, r.error);
 
    // Contexts are shared per configuration: the ones that trust ca must not
