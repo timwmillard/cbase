@@ -1643,6 +1643,12 @@ static void net_conn_free(net_conn *c) {
 #include <windows.h>
 #include <wincrypt.h>
 #define SECURITY_WIN32
+// SCH_CREDENTIALS (for TLS 1.3) is only declared with this, and needs
+// UNICODE_STRING from <subauth.h>.
+#ifndef SCHANNEL_USE_BLACKLISTS
+#define SCHANNEL_USE_BLACKLISTS
+#endif
+#include <subauth.h>
 #include <schannel.h>
 #include <security.h>
 
@@ -2120,17 +2126,33 @@ static bool tls_start(net_conn *c, const char *host, const net_tls *opts,
    c->tls = true;
    bool skip = opts && opts->insecure_skip_verify;
    bool own_ca = !skip && opts && opts->ca_pem;
-   SCHANNEL_CRED cred = {0};
-   cred.dwVersion = SCHANNEL_CRED_VERSION;
    // Protocol versions follow the system's policy; validation is automatic,
    // against the Windows certificate store and the host name, unless
    // net_tls asks for something else (then it is ours, or none).
-   cred.dwFlags = SCH_USE_STRONG_CRYPTO | SCH_CRED_NO_DEFAULT_CREDS |
-                  (skip || own_ca ? SCH_CRED_MANUAL_CRED_VALIDATION
-                                  : SCH_CRED_AUTO_CRED_VALIDATION);
-   SECURITY_STATUS st = AcquireCredentialsHandleA(
-       NULL, (SEC_CHAR *)UNISP_NAME_A, SECPKG_CRED_OUTBOUND, NULL, &cred, NULL,
-       NULL, &c->cred, NULL);
+   DWORD flags = SCH_USE_STRONG_CRYPTO | SCH_CRED_NO_DEFAULT_CREDS |
+                 (skip || own_ca ? SCH_CRED_MANUAL_CRED_VALIDATION
+                                 : SCH_CRED_AUTO_CRED_VALIDATION);
+   SECURITY_STATUS st = SEC_E_UNSUPPORTED_FUNCTION;
+#if defined(SCHANNEL_USE_BLACKLISTS) && defined(SCH_CREDENTIALS_VERSION)
+   // SCH_CREDENTIALS (Windows 10 1809 and later) is what lets SChannel
+   // negotiate TLS 1.3 where the system allows it (Windows 11, Server
+   // 2022); with the older SCHANNEL_CRED it stops at TLS 1.2.
+   SCH_CREDENTIALS cred13 = {0};
+   cred13.dwVersion = SCH_CREDENTIALS_VERSION;
+   cred13.dwFlags = flags;
+   st = AcquireCredentialsHandleA(NULL, (SEC_CHAR *)UNISP_NAME_A,
+                                  SECPKG_CRED_OUTBOUND, NULL, &cred13, NULL,
+                                  NULL, &c->cred, NULL);
+#endif
+   if (st != SEC_E_OK) {
+      // Older Windows (or SDK): the deprecated structure, TLS 1.2 at most.
+      SCHANNEL_CRED cred = {0};
+      cred.dwVersion = SCHANNEL_CRED_VERSION;
+      cred.dwFlags = flags;
+      st = AcquireCredentialsHandleA(NULL, (SEC_CHAR *)UNISP_NAME_A,
+                                     SECPKG_CRED_OUTBOUND, NULL, &cred, NULL,
+                                     NULL, &c->cred, NULL);
+   }
    if (st != SEC_E_OK) {
       tls_error(c, st);
       return false;
