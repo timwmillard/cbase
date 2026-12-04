@@ -338,8 +338,10 @@ struct event_source_parser {
    size_t line_len, line_cap;
    char *data;
    size_t data_len, data_cap;
-   char event[64];
+   char *event; // the event: field so far, "" (or NULL) for none
+   size_t event_cap;
    bool after_cr; // a following LF ends the same line
+   unsigned char bom; // bytes of a leading UTF-8 BOM seen; 4 once past it
 };
 
 // desc may be NULL for the defaults (and no callback).
@@ -6532,6 +6534,7 @@ void event_source_free(event_source_parser *p) {
    NET_FREE(p->line);
    NET_FREE(p->data);
    NET_FREE(p->id_buf);
+   NET_FREE(p->event);
    memset(p, 0, sizeof(*p));
 }
 
@@ -6560,7 +6563,7 @@ static bool line_done(event_source_parser *p) {
          p->data_len--; // the last data line's "\n"
          p->data[p->data_len] = '\0';
          event_source_event ev = {
-             .type = p->event[0] ? p->event : "message",
+             .type = p->event && p->event[0] ? p->event : "message",
              .id = p->last_id,
              .data = p->data,
              .len = p->data_len,
@@ -6569,7 +6572,8 @@ static bool line_done(event_source_parser *p) {
             p->on_event(p, &ev, p->user_data);
       }
       p->data_len = 0;
-      p->event[0] = '\0';
+      if (p->event)
+         p->event[0] = '\0';
       return true;
    }
    if (line[0] == ':')
@@ -6591,7 +6595,11 @@ static bool line_done(event_source_parser *p) {
       p->data_len += value_len;
       p->data[p->data_len++] = '\n';
    } else if (name_len == 5 && memcmp(line, "event", 5) == 0) {
-      snprintf(p->event, sizeof(p->event), "%.*s", (int)value_len, value);
+      // Whole, however long (a line is at most max already).
+      if (!event_source_reserve(&p->event, &p->event_cap, value_len + 1))
+         return false;
+      memcpy(p->event, value, value_len);
+      p->event[value_len] = '\0';
    } else if (name_len == 2 && memcmp(line, "id", 2) == 0) {
       // An id with a NUL in it is ignored (the spec's rule).
       if (!memchr(value, '\0', value_len)) {
@@ -6613,8 +6621,36 @@ static bool line_done(event_source_parser *p) {
    return true;
 }
 
+// Appends n bytes of one line (no CR or LF) to p->line.
+static bool event_source_add(event_source_parser *p, const char *s, size_t n) {
+   if (p->line_len + n > p->max ||
+       !event_source_reserve(&p->line, &p->line_cap, p->line_len + n))
+      return false;
+   memcpy(p->line + p->line_len, s, n);
+   p->line_len += n;
+   return true;
+}
+
 bool event_source_feed(event_source_parser *p, const char *in, size_t len) {
-   for (size_t i = 0; i < len; i++) {
+   // A UTF-8 byte order mark at the very start of the stream is skipped
+   // (the spec's rule), also when it comes split across feeds.
+   static const char bom[3] = {'\xEF', '\xBB', '\xBF'};
+   size_t start = 0;
+   while (p->bom < 3 && start < len) {
+      if (in[start] == bom[p->bom]) {
+         p->bom++;
+         start++;
+      } else {
+         // Not a BOM after all: what matched so far is text.
+         size_t matched = p->bom;
+         p->bom = 4;
+         if (matched && !event_source_add(p, bom, matched))
+            return false;
+      }
+   }
+   if (p->bom == 3)
+      p->bom = 4;
+   for (size_t i = start; i < len; i++) {
       char c = in[i];
       if (p->after_cr) {
          p->after_cr = false;
@@ -6631,12 +6667,8 @@ bool event_source_feed(event_source_parser *p, const char *in, size_t len) {
       size_t end = i;
       while (end < len && in[end] != '\r' && in[end] != '\n')
          end++;
-      size_t n = end - i;
-      if (p->line_len + n > p->max ||
-          !event_source_reserve(&p->line, &p->line_cap, p->line_len + n))
+      if (!event_source_add(p, in + i, end - i))
          return false;
-      memcpy(p->line + p->line_len, in + i, n);
-      p->line_len += n;
       i = end - 1;
    }
    return true;
