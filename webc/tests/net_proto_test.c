@@ -448,6 +448,14 @@ static void test_http_request(void) {
    CHECK(!http_header_is("Content-Lengthy: 1", "content-length"));
    CHECK(!http_header_is("no colon", "no colon"));
 
+   // A method that expects a body, sent without one, says so.
+   n = http_build_request(req, sizeof(req), "POST", &u, NULL, false, 0);
+   CHECK(n > 0 && strstr(req, "\r\nContent-Length: 0\r\n") != NULL);
+   n = http_build_request(req, sizeof(req), "PATCH", &u, NULL, false, 0);
+   CHECK(n > 0 && strstr(req, "\r\nContent-Length: 0\r\n") != NULL);
+   n = http_build_request(req, sizeof(req), "DELETE", &u, NULL, false, 0);
+   CHECK(n > 0 && strstr(req, "Content-Length") == NULL);
+
    const char *bad[] = {"X: a\r\nY: b", NULL};
    CHECK(http_build_request(req, sizeof(req), "GET", &u, bad, false, 0) < 0);
    CHECK(http_build_request(req, 20, "GET", &u, NULL, false, 0) < 0);
