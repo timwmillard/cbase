@@ -28,6 +28,12 @@ one C file the implementation:
 #include "webc_mailbox.h"
 ```
 
+Put that in a `.c` file of its own (say `webc_impl.c`), before any other
+`#include`. Outside Windows, `webc.h`'s implementation defines
+`_POSIX_C_SOURCE` for its file, which hides non-POSIX names (`usleep`,
+`MAP_ANONYMOUS`, ...) from code after it, and its internal functions are
+`static` with plain names (`request`, `decode`, `pool`, ...).
+
 For JSON bodies and messages, `lib/json.h` (a parser and writer) and
 `lib/phx_json.h` (Phoenix Channels V2 framing) pair with webc. They live in
 `lib/` because they are on `base.h` and need nothing from webc; see the

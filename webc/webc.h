@@ -7,6 +7,12 @@
  *    #define WEBC_IMPLEMENTATION
  *    #include "webc.h"
  *
+ * Best in a .c file of its own. Outside Windows the implementation defines
+ * _POSIX_C_SOURCE for that file, which hides non-POSIX names (usleep,
+ * MAP_ANONYMOUS, ...) from code after it, and its internal functions are
+ * static with plain names (request, decode, pool, ...) that code in the
+ * same file can't reuse.
+ *
  * Define NET_MALLOC, NET_REALLOC and NET_FREE there too for your own
  * allocator, NET_MAX_PER_HOST for the per-host request limit (6) and
  * NET_THREAD_STACK for the network threads' stack size (256 KiB).
@@ -1173,8 +1179,8 @@ static void net_conn_free(net_conn *c);
 
 // Bytes handed to nw_connection_send and not yet confirmed. Above this,
 // write returns NET_CONN_AGAIN.
-#define SEND_LIMIT (1u << 20)
-#define RECEIVE_MAX 65536
+#define NET_SEND_LIMIT (1u << 20)
+#define NET_RECEIVE_MAX 65536
 
 struct net_conn {
    pthread_mutex_t lock;
@@ -1467,7 +1473,7 @@ static bool claim_receive(net_conn *c) {
 
 static void issue_receive(net_conn *c) {
    nw_connection_receive(
-       c->conn, 1, RECEIVE_MAX,
+       c->conn, 1, NET_RECEIVE_MAX,
        ^(dispatch_data_t content, nw_content_context_t context,
          bool is_complete, nw_error_t error) {
          pthread_mutex_lock(&c->lock);
@@ -1481,7 +1487,7 @@ static void issue_receive(net_conn *c) {
                   c->in_len -= c->in_pos;
                   c->in_pos = 0;
                }
-               size_t cap = c->in_cap ? c->in_cap : RECEIVE_MAX;
+               size_t cap = c->in_cap ? c->in_cap : NET_RECEIVE_MAX;
                while (cap < c->in_len + size)
                   cap *= 2;
                uint8_t *p = cap > c->in_cap ? NET_REALLOC(c->in, cap) : c->in;
@@ -1543,7 +1549,7 @@ static long net_conn_read(net_conn *c, void *buf, size_t n) {
    // takes 16 KiB at a time, a receive brings up to 64 KiB, and receiving
    // on every read let a fast peer fill memory faster than a slow consumer
    // (on_data, on_message) drained it. TCP's window does the rest.
-   bool receive = c->in_len - c->in_pos < RECEIVE_MAX && claim_receive(c);
+   bool receive = c->in_len - c->in_pos < NET_RECEIVE_MAX && claim_receive(c);
    pthread_mutex_unlock(&c->lock);
    if (receive)
       issue_receive(c);
@@ -1558,11 +1564,11 @@ static long net_conn_write(net_conn *c, const void *buf, size_t n) {
       pthread_mutex_unlock(&c->lock);
       return NET_CONN_ERR;
    }
-   if (c->send_bytes >= SEND_LIMIT) {
+   if (c->send_bytes >= NET_SEND_LIMIT) {
       pthread_mutex_unlock(&c->lock);
       return NET_CONN_AGAIN;
    }
-   size_t k = n < SEND_LIMIT ? n : SEND_LIMIT;
+   size_t k = n < NET_SEND_LIMIT ? n : NET_SEND_LIMIT;
    c->send_bytes += k;
    c->pending++;
    pthread_mutex_unlock(&c->lock);
@@ -1604,7 +1610,7 @@ static int net_conn_wait(net_conn *c, int events, int64_t deadline) {
       if ((events & NET_READ) &&
           (c->in_pos < c->in_len || c->eof || c->failed))
          ready |= NET_READ;
-      if ((events & NET_WRITE) && (c->send_bytes < SEND_LIMIT || c->failed))
+      if ((events & NET_WRITE) && (c->send_bytes < NET_SEND_LIMIT || c->failed))
          ready |= NET_WRITE;
       if (ready)
          break;
@@ -1985,7 +1991,7 @@ static long sock_write(net_conn *c, const void *buf, size_t n) {
 
 /* TLS */
 
-#define TLS_FLAGS                                                              \
+#define NET_TLS_FLAGS                                                              \
    (ISC_REQ_USE_SUPPLIED_CREDS | ISC_REQ_ALLOCATE_MEMORY |                     \
     ISC_REQ_CONFIDENTIALITY | ISC_REQ_REPLAY_DETECT |                          \
     ISC_REQ_SEQUENCE_DETECT | ISC_REQ_STREAM)
@@ -2034,7 +2040,7 @@ static SECURITY_STATUS handshake_step(net_conn *c, const char *host,
    SecBufferDesc out_desc = {SECBUFFER_VERSION, 1, out_bufs};
    DWORD flags = 0;
    SECURITY_STATUS st = InitializeSecurityContextA(
-       &c->cred, first ? NULL : &c->ctx, (SEC_CHAR *)host, TLS_FLAGS, 0, 0,
+       &c->cred, first ? NULL : &c->ctx, (SEC_CHAR *)host, NET_TLS_FLAGS, 0, 0,
        first ? NULL : &in_desc, 0, first ? &c->ctx : NULL, &out_desc, &flags,
        NULL);
    if (first && (st == SEC_E_OK || st == SEC_I_CONTINUE_NEEDED))
@@ -4541,10 +4547,10 @@ static websocket_event websocket_reader_next(websocket_reader *r) {
 // The browser build has its own backend, after the #else.
 #ifndef __EMSCRIPTEN__
 
-#define DEFAULT_CONNECT_TIMEOUT_MS 10000
-#define DEFAULT_PING_INTERVAL_MS   30000
-#define DEFAULT_MAX_MESSAGE        (16u << 20)
-#define CLOSE_TIMEOUT_MS           5000
+#define NET_DEFAULT_CONNECT_TIMEOUT_MS 10000
+#define NET_DEFAULT_PING_INTERVAL_MS   30000
+#define NET_DEFAULT_MAX_MESSAGE        (16u << 20)
+#define NET_CLOSE_TIMEOUT_MS           5000
 #define NET_WS_READS_PER_TURN          8 // of 16 KiB, between writes and timers
 
 struct websocket {
@@ -4819,7 +4825,7 @@ static void run_open(websocket *w, int *code, char *reason, net_error *err) {
          break;
       if (user_closing && !sent_close) {
          sent_close = true;
-         close_deadline = net_now_ms() + CLOSE_TIMEOUT_MS;
+         close_deadline = net_now_ms() + NET_CLOSE_TIMEOUT_MS;
          net_mutex_lock(&w->lock);
          *code = w->close_code;
          snprintf(reason, 124, "%s", w->close_reason);
@@ -5059,13 +5065,13 @@ websocket *websocket_start(const websocket_desc *desc,
    w->max_send = o.max_send_buffer;
    w->connect_timeout_ms = o.connect_timeout_ms > 0
                                ? o.connect_timeout_ms
-                               : DEFAULT_CONNECT_TIMEOUT_MS;
-   w->ping_interval_ms = o.ping_interval_ms == 0  ? DEFAULT_PING_INTERVAL_MS
+                               : NET_DEFAULT_CONNECT_TIMEOUT_MS;
+   w->ping_interval_ms = o.ping_interval_ms == 0  ? NET_DEFAULT_PING_INTERVAL_MS
                          : o.ping_interval_ms < 0 ? 0
                                                   : o.ping_interval_ms;
    websocket_reader_init(&w->reader, false,
                          o.max_message_size ? o.max_message_size
-                                            : DEFAULT_MAX_MESSAGE);
+                                            : NET_DEFAULT_MAX_MESSAGE);
    net_random(&w->rng, sizeof(w->rng));
    w->rng |= 1; // xorshift must not start at zero
    net_mutex_init(&w->lock);
@@ -5420,7 +5426,7 @@ void websocket_free(websocket *w) {
  * Requests share a small pool: at most NET_MAX_PER_HOST run at once per
  * (host, port, tls), like a browser, and a connection whose response ended
  * cleanly is kept for the next request there (keep-alive) for up to
- * POOL_IDLE_MS.
+ * NET_POOL_IDLE_MS.
  *
  * Locks: cb_lock is held while a callback runs (so http_free can wait for
  * it); lock guards conn and the flags; pool.lock guards the pool. Order:
@@ -5430,12 +5436,12 @@ void websocket_free(websocket *w) {
 // The browser build has its own backend, after the #else.
 #ifndef __EMSCRIPTEN__
 
-#define DEFAULT_CONNECT_TIMEOUT_MS 10000
-#define DEFAULT_IDLE_TIMEOUT_MS    120000
-#define DEFAULT_MAX_BODY_SIZE      ((size_t)64 << 20)
-#define DEFAULT_MAX_REDIRECTS      5
-#define READ_SIZE                  16384
-#define POOL_IDLE_MS               30000
+#define NET_DEFAULT_CONNECT_TIMEOUT_MS 10000
+#define NET_DEFAULT_IDLE_TIMEOUT_MS    120000
+#define NET_DEFAULT_MAX_BODY_SIZE      ((size_t)64 << 20)
+#define NET_DEFAULT_MAX_REDIRECTS      5
+#define NET_READ_SIZE                  16384
+#define NET_POOL_IDLE_MS               30000
 
 #ifndef NET_MAX_PER_HOST
 #define NET_MAX_PER_HOST 6 // requests at once to one (host, port, tls)
@@ -5691,7 +5697,7 @@ static pool_host *pool_find(const char *host, int port, bool tls,
    return p;
 }
 
-// pool.lock held. Moves idle connections past POOL_IDLE_MS (all of them
+// pool.lock held. Moves idle connections past NET_POOL_IDLE_MS (all of them
 // with all) into out (up to cap; the rest go next time) and drops unused
 // entries. Returns how many.
 static size_t pool_expire(net_conn **out, size_t cap, bool all) {
@@ -5700,7 +5706,7 @@ static size_t pool_expire(net_conn **out, size_t cap, bool all) {
    for (size_t i = 0; i < pool.n;) {
       pool_host *p = &pool.hosts[i];
       for (int k = 0; k < p->n_idle && n < cap;) {
-         if (!all && now - p->idle_since[k] < POOL_IDLE_MS) {
+         if (!all && now - p->idle_since[k] < NET_POOL_IDLE_MS) {
             k++;
             continue;
          }
@@ -6126,7 +6132,7 @@ static void request(http *h, net_error *err) {
    if (!decode(h, &b, buf + used, len - used, err))
       goto out;
    while (!b.done) {
-      long r = net_conn_read_some(c, buf, READ_SIZE, idle_deadline(h));
+      long r = net_conn_read_some(c, buf, NET_READ_SIZE, idle_deadline(h));
       if (r == NET_CONN_EOF) {
          if (b.kind != HTTP_BODY_CLOSE)
             net_error_set(err, NET_ERR_CLOSED,
@@ -6237,12 +6243,12 @@ http *http_start(const http_desc *desc, const http_request *req) {
    h->end = h->timeout_ms ? net_now_ms() + h->timeout_ms : -1;
    h->connect_timeout_ms = o.connect_timeout_ms > 0
                                ? o.connect_timeout_ms
-                               : DEFAULT_CONNECT_TIMEOUT_MS;
-   h->max_body = o.max_body_size ? o.max_body_size : DEFAULT_MAX_BODY_SIZE;
-   h->max_redirects = o.max_redirects == 0  ? DEFAULT_MAX_REDIRECTS
+                               : NET_DEFAULT_CONNECT_TIMEOUT_MS;
+   h->max_body = o.max_body_size ? o.max_body_size : NET_DEFAULT_MAX_BODY_SIZE;
+   h->max_redirects = o.max_redirects == 0  ? NET_DEFAULT_MAX_REDIRECTS
                       : o.max_redirects < 0 ? -1
                                             : o.max_redirects;
-   h->idle_timeout_ms = o.idle_timeout_ms == 0  ? DEFAULT_IDLE_TIMEOUT_MS
+   h->idle_timeout_ms = o.idle_timeout_ms == 0  ? NET_DEFAULT_IDLE_TIMEOUT_MS
                         : o.idle_timeout_ms < 0 ? 0
                                                 : o.idle_timeout_ms;
    net_mutex_init(&h->lock);
@@ -6317,7 +6323,7 @@ void http_free(http *h) {
 
 #include <emscripten.h>
 
-#define DEFAULT_MAX_BODY_SIZE ((size_t)64 << 20)
+#define NET_DEFAULT_MAX_BODY_SIZE ((size_t)64 << 20)
 
 struct http {
    int id; // the shim's fetch, 0 once finished
@@ -6583,7 +6589,7 @@ http *http_start(const http_desc *desc, const http_request *req) {
    h->on_data = o.on_data;
    h->on_done = o.on_done;
    h->user_data = o.user_data;
-   h->max_body = o.max_body_size ? o.max_body_size : DEFAULT_MAX_BODY_SIZE;
+   h->max_body = o.max_body_size ? o.max_body_size : NET_DEFAULT_MAX_BODY_SIZE;
    // fetch copies the body before returning.
    h->id = webc_fetch_start(h, req->url, m, headers, req->body,
                             req->body ? req->body_len : 0,
@@ -6613,14 +6619,14 @@ void http_close_idle(void) {
 
 // The Server-Sent Events parser (event_source_* in the API).
 
-#define DEFAULT_MAX (1u << 20)
+#define NET_DEFAULT_MAX (1u << 20)
 
 void event_source_init(event_source_parser *p, const event_source_desc *desc) {
    event_source_desc o = desc ? *desc : (event_source_desc){0};
    memset(p, 0, sizeof(*p));
    p->on_event = o.on_event;
    p->user_data = o.user_data;
-   p->max = o.max ? o.max : DEFAULT_MAX;
+   p->max = o.max ? o.max : NET_DEFAULT_MAX;
    p->last_id = "";
    p->retry_ms = -1;
 }
@@ -6768,5 +6774,22 @@ bool event_source_feed(event_source_parser *p, const char *in, size_t len) {
    }
    return true;
 }
+
+// The implementation's own constants: not for the code after it.
+#undef NET_CLOSE_TIMEOUT_MS
+#undef NET_CTX_CACHE_MAX
+#undef NET_DEFAULT_CONNECT_TIMEOUT_MS
+#undef NET_DEFAULT_IDLE_TIMEOUT_MS
+#undef NET_DEFAULT_MAX_BODY_SIZE
+#undef NET_DEFAULT_MAX_MESSAGE
+#undef NET_DEFAULT_MAX_REDIRECTS
+#undef NET_DEFAULT_PING_INTERVAL_MS
+#undef NET_DEFAULT_MAX
+#undef NET_POOL_IDLE_MS
+#undef NET_READ_SIZE
+#undef NET_RECEIVE_MAX
+#undef NET_SEND_LIMIT
+#undef NET_TLS_FLAGS
+#undef NET_WS_READS_PER_TURN
 
 #endif // WEBC_IMPLEMENTATION
