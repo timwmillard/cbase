@@ -6,6 +6,9 @@
 #ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
 #endif
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE // and keep Apple's own names
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 

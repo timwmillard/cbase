@@ -1125,6 +1125,13 @@ static long net_conn_read_some(net_conn *c, void *buf, size_t n,
 static const char *net_conn_error(const net_conn *c);
 static int net_conn_code(const net_conn *c);
 
+// After NET_CONN_EOF on a TLS connection: whether the peer closed without
+// ending TLS (no close_notify), so the end of the data can't be told from
+// a cut connection. Framed data (lengths) doesn't need it; data that runs
+// until the close does. Always false for plain TCP, and on the
+// Network.framework backend, which doesn't report it.
+static bool net_conn_unclean_eof(const net_conn *c);
+
 static void net_conn_free(net_conn *c);
 
 /* Picks the core's backend for this platform. Define NET_BACKEND_UNIX to use
@@ -1188,6 +1195,11 @@ static const char *net_conn_error(const net_conn *c) {
 
 static int net_conn_code(const net_conn *c) {
    return c->code;
+}
+
+static bool net_conn_unclean_eof(const net_conn *c) {
+   (void)c;
+   return false;
 }
 
 /* Errors */
@@ -1676,6 +1688,7 @@ struct net_conn {
    char *out;
    size_t out_len, out_pos, out_cap;
    bool eof;
+   bool unclean_eof; // TCP closed without close_notify
 
    int code;
    char error[256];
@@ -1784,6 +1797,10 @@ static const char *net_conn_error(const net_conn *c) {
 
 static int net_conn_code(const net_conn *c) {
    return c->code;
+}
+
+static bool net_conn_unclean_eof(const net_conn *c) {
+   return c->unclean_eof;
 }
 
 static void net_conn_wake(net_conn *c) {
@@ -2290,6 +2307,8 @@ static long tls_read(net_conn *c, void *buf, size_t n) {
          c->incomplete = true;
       }
       long r = receive_more(c);
+      if (r == NET_CONN_EOF)
+         c->unclean_eof = true; // no SEC_I_CONTEXT_EXPIRED (close_notify)
       if (r <= 0)
          return r;
       c->incomplete = false;
@@ -2641,6 +2660,7 @@ static struct {
    X509_STORE *(*SSL_CTX_get_cert_store)(const SSL_CTX *);
    int (*X509_STORE_add_cert)(X509_STORE *, X509 *);
    unsigned long (*ERR_get_error)(void);
+   unsigned long (*ERR_peek_error)(void);
    void (*ERR_error_string_n)(unsigned long, char *, size_t);
    void (*ERR_clear_error)(void);
    bool loaded;
@@ -2715,6 +2735,7 @@ static void load_libssl(void) {
    OPTIONAL(SSL_CTX_get_cert_store);
    OPTIONAL(X509_STORE_add_cert);
    OPTIONAL(ERR_get_error);
+   OPTIONAL(ERR_peek_error);
    OPTIONAL(ERR_error_string_n);
    OPTIONAL(ERR_clear_error);
 #undef REQUIRED
@@ -2732,6 +2753,7 @@ struct net_conn {
    SSL *ssl;
    // What TLS needs before a read or write can go on (POLLIN or POLLOUT).
    short read_wants, write_wants;
+   bool unclean_eof; // TCP closed without close_notify
    int code;
    char error[256];
 };
@@ -2776,6 +2798,10 @@ static const char *net_conn_error(const net_conn *c) {
 
 static int net_conn_code(const net_conn *c) {
    return c->code;
+}
+
+static bool net_conn_unclean_eof(const net_conn *c) {
+   return c->unclean_eof;
 }
 
 static void net_conn_wake(net_conn *c) {
@@ -2856,6 +2882,13 @@ static const char *ssl_error_string(char *buf, size_t cap) {
    return errno ? strerror(errno) : "TLS error";
 }
 
+// OpenSSL 3's error for a peer that closed TCP without close_notify:
+// ERR_LIB_SSL (20), SSL_R_UNEXPECTED_EOF_WHILE_READING (294).
+static bool unexpected_eof(void) {
+   unsigned long e = ssl.ERR_peek_error ? ssl.ERR_peek_error() : 0;
+   return e && ((e >> 23) & 0xFF) == 20 && (e & 0x7FFFFF) == 294;
+}
+
 static long tls_result(net_conn *c, int r, short *want) {
    if (r > 0)
       return r;
@@ -2869,10 +2902,18 @@ static long tls_result(net_conn *c, int r, short *want) {
    case SSL_ERROR_ZERO_RETURN:
       return NET_CONN_EOF;
    case SSL_ERROR_SYSCALL:
-      if (r == 0 && errno == 0)
-         return NET_CONN_EOF; // closed without close_notify (OpenSSL 1.1)
+      if (r == 0 && errno == 0) {
+         c->unclean_eof = true; // closed without close_notify (OpenSSL 1.1)
+         return NET_CONN_EOF;
+      }
       // fall through
    default: {
+      if (unexpected_eof()) { // the same, from OpenSSL 3
+         if (ssl.ERR_clear_error)
+            ssl.ERR_clear_error();
+         c->unclean_eof = true;
+         return NET_CONN_EOF;
+      }
       char buf[200];
       NET_CONN_FAIL(c, NET_ERR_TLS, "TLS: %s",
                     ssl_error_string(buf, sizeof(buf)));
@@ -6047,6 +6088,12 @@ static void request(http *h, net_error *err) {
          if (b.kind != HTTP_BODY_CLOSE)
             net_error_set(err, NET_ERR_CLOSED,
                           "connection closed before the end of the body");
+         else if (net_conn_unclean_eof(c))
+            // The body ends at the close, and nothing proves this close
+            // was the server's: TLS was never ended.
+            net_error_set(err, NET_ERR_CLOSED,
+                          "connection closed without TLS close_notify: the "
+                          "body may be truncated");
          break;
       }
       if (r < 0) {

@@ -117,6 +117,17 @@ int main(int argc, char **argv) {
    r = get((net_tls){.ca_pem = "not a certificate"});
    CHECK(r.code == NET_ERR_CERT);
 
+   // A body that runs until the connection closes: complete only if the
+   // server ended TLS properly (close_notify), else possibly truncated.
+   r = get_path((net_tls){.ca_pem = ca}, "/until-close-clean");
+   CHECK(r.code == NET_OK && strcmp(r.body, "secure until close") == 0);
+   if (r.code)
+      fprintf(stderr, "  until-close-clean: %d %s\n", r.code, r.error);
+   r = get_path((net_tls){.ca_pem = ca}, "/until-close");
+   CHECK(r.code == NET_ERR_CLOSED && strstr(r.error, "truncated") != NULL);
+   if (r.code != NET_ERR_CLOSED)
+      fprintf(stderr, "  until-close: %d %s\n", r.code, r.error);
+
    // Contexts are shared per configuration: the ones that trust ca must not
    // leak into the default one, or the other way round.
    r = get_path((net_tls){0}, "/close");
