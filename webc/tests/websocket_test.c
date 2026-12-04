@@ -9,6 +9,8 @@
  *   /hang    accepts the TCP connection and never answers the handshake
  *   /silent  completes the handshake, then reads and ignores everything:
  *            no pongs, no answer to a close
+ *   /flood   sends binary messages as fast as the client takes them, until
+ *            the client's close arrives (or FLOOD_MAX_MS pass)
  *
  * Grown from ~/dev/x/chat/tests/websocket_echo_test.c.
  */
@@ -21,6 +23,7 @@
 #include <netinet/in.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -124,7 +127,22 @@ typedef struct {
    bool in_order;
    // /echo ping-me
    char want_pong[16];
+   // /flood
+   atomic_bool stop_flood;
 } conn;
+
+#define FLOOD_MAX_MS 5000
+
+// /flood's sender, beside serve()'s reading.
+static void *flood(void *arg) {
+   conn *c = arg;
+   uint8_t data[1024] = {0};
+   int64_t end = now_ms() + FLOOD_MAX_MS;
+   while (!atomic_load(&c->stop_flood) && now_ms() < end &&
+          send_frame(c->fd, WEBSOCKET_OP_BINARY, data, sizeof(data))) {
+   }
+   return NULL;
+}
 
 // /echo's commands. Returns false to end the connection.
 static bool echo_command(conn *c, const char *s, size_t len) {
@@ -249,6 +267,11 @@ static void serve(conn *c) {
          c->last_seq[i] = -1;
    }
 
+   pthread_t flooder;
+   bool flooding = strcmp(path, "/flood") == 0;
+   if (flooding)
+      pthread_create(&flooder, NULL, flood, c);
+
    websocket_reader_init(&c->r, true, 64u << 20);
    size_t used = (size_t)(end + 4 - c->req);
    websocket_reader_feed(&c->r, c->req + used, len - used);
@@ -278,6 +301,11 @@ static void serve(conn *c) {
                c->want_pong[0] = '\0';
             }
          } else if (ev.type == WEBSOCKET_EV_CLOSE) {
+            if (flooding) {
+               atomic_store(&c->stop_flood, true);
+               pthread_join(flooder, NULL);
+               flooding = false;
+            }
             send_close(c->fd, ev.code, ev.reason);
             done = true;
          } else if (ev.type == WEBSOCKET_EV_ERROR) {
@@ -295,6 +323,10 @@ static void serve(conn *c) {
       if (silent)
          continue;
       websocket_reader_feed(&c->r, buf, (size_t)got);
+   }
+   if (flooding) {
+      atomic_store(&c->stop_flood, true);
+      pthread_join(flooder, NULL);
    }
    free(buf);
    websocket_reader_free(&c->r);
@@ -371,6 +403,7 @@ typedef struct {
    pthread_cond_t c;
    bool opened, closed;
    bool free_on_close, free_on_message;
+   int slow_message_ms; // on_message sleeps this long, outside the lock
    int close_code, messages, errors, error_code, error_status,
        callbacks_after_close;
    char protocol[32], x_server[16], pong[32];
@@ -415,8 +448,11 @@ static void on_message(websocket *w, const char *data, size_t len, bool binary,
    if (c->closed)
       c->callbacks_after_close++;
    bool free_now = c->free_on_message;
+   int slow = c->slow_message_ms;
    pthread_cond_broadcast(&c->c);
    pthread_mutex_unlock(&c->m);
+   if (slow)
+      sleep_ms(slow);
    if (free_now)
       websocket_free(w); // from inside a callback: on_close must not follow
 }
@@ -994,6 +1030,28 @@ static void test_no_pong(void) {
 
 // A server that never answers our close: on_close after the close timeout,
 // with the code we sent, and not reported as an error.
+// A peer that never lets the socket go quiet: our close still goes out
+// promptly, instead of waiting for the reads to run dry.
+static void test_close_while_flooded(void) {
+   client c;
+   websocket_desc d = client_desc(&c);
+   c.slow_message_ms = 1; // slower than the server sends
+   websocket *w = open_to(d, "/flood");
+   WAIT(&c, c.messages >= 20);
+   int64_t asked = now_ms();
+   websocket_close(w, WEBSOCKET_CLOSE_NORMAL, "enough");
+   WAIT_FOR(&c, 10, c.closed);
+   pthread_mutex_lock(&c.m);
+   int64_t took = c.closed_at - asked;
+   CHECK(c.errors == 0 && c.close_code == WEBSOCKET_CLOSE_NORMAL);
+   pthread_mutex_unlock(&c.m);
+   CHECK(took < 2000); // the server stops after FLOOD_MAX_MS otherwise
+   if (took >= 2000)
+      fprintf(stderr, "  close took %lld ms\n", (long long)took);
+   websocket_free(w);
+   client_free(&c);
+}
+
 static void test_close_unanswered(void) {
    client c;
    websocket_desc d = client_desc(&c);
@@ -1041,6 +1099,7 @@ int main(int argc, char **argv) {
        {"concurrent_senders", test_concurrent_senders},
        {"no_pong", test_no_pong},
        {"close_unanswered", test_close_unanswered},
+       {"close_while_flooded", test_close_while_flooded},
    };
    // Optional arguments: names of the tests to run.
    for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {

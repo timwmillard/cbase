@@ -27,6 +27,8 @@ UNIX_PROGS  = $(BUILD)/websocket_test_unix $(BUILD)/http_test_unix
 else
 NATIVE_LIBS = -ldl -lpthread
 UNIX_PROGS  =
+# The native backend here is the Unix one: its test hooks work.
+NATIVE_DEFS = -DNET_TEST_HOOKS
 endif
 UNIX_LIBS = -ldl -lpthread
 
@@ -48,9 +50,10 @@ $(BUILD)/webc_test: tests/webc_test.c tests/webc_impl.c webc.h
 
 $(BUILD)/%_test: tests/%_test.c webc.h
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(SAN) $< -o $@ $(NATIVE_LIBS)
+	$(CC) $(CFLAGS) $(SAN) $(NATIVE_DEFS) $< -o $@ $(NATIVE_LIBS)
 
-# NET_TEST_HOOKS: *.hang.test names take 2 s to resolve (the Unix backend).
+# NET_TEST_HOOKS (the Unix backend): *.hang.test names take 2 s to resolve,
+# and *.blackhole.test resolves to 127.0.0.2, then 127.0.0.1.
 $(BUILD)/%_test_unix: tests/%_test.c webc.h
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(SAN) -DNET_BACKEND_UNIX -DNET_TEST_HOOKS $< -o $@ $(UNIX_LIBS)

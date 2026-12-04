@@ -232,7 +232,8 @@ static void on_data(http *h, const char *data, size_t len, void *ud) {
   change it), the rest wait their turn, and connections are kept alive and
   reused for 30 s. A kept connection the server has closed is detected
   before reuse; an idempotent request (not POST) that fails on one is sent
-  again once on a new connection.
+  again once on a new connection. `http_close_idle()` closes the kept
+  connections now (before exiting, or after the network changed).
 - Your `Host` and `User-Agent` replace the library's; `Content-Length`,
   `Transfer-Encoding` and `Connection` are dropped, since the library frames
   the body itself. In a WebSocket handshake only `Host` can be replaced.
@@ -293,6 +294,9 @@ websocket_close(w, WEBSOCKET_CLOSE_NORMAL, "bye");
   whether or not the connection opened. `err` is NULL after a clean close
   (including `websocket_close` before it opened) and says why otherwise;
   `code` is then usually `WEBSOCKET_CLOSE_ABNORMAL` (1006).
+- `on_message`'s `data` is `len` bytes, valid during the call, and not
+  NUL-terminated (it may point into the receive buffer): use `len`, or copy
+  it. The same goes for HTTP's `on_data`.
 - `on_open` gets the subprotocol the server chose (`""` for none; one it
   wasn't offered fails the connection) and the handshake response for
   `http_header()`. A refused upgrade fails with `err->status` set (e.g. 403).
