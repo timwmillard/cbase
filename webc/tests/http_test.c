@@ -84,6 +84,11 @@ static bool respond(int fd, int conn_id, const char *path, const char *headers,
                strlen(buf));
       SEND(fd, head);
       SEND(fd, buf);
+   } else if (strcmp(path, "/switch") == 0) {
+      // A final 101: the connection then speaks another protocol.
+      SEND(fd, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: other\r\n"
+               "Connection: Upgrade\r\n\r\n\x01\x02 not http");
+      keep = false;
    } else if (strcmp(path, "/hold") == 0) {
       int now = atomic_fetch_add(&in_flight, 1) + 1;
       int p = atomic_load(&peak);
@@ -493,6 +498,16 @@ static void test_simple(void) {
    CHECK(wait_result(&r, false));
    CHECK(r.status == 200 && r.error[0] == '\0');
    CHECK(r.body && strcmp(r.body, "until the end") == 0);
+   http_free(h);
+   result_free(&r);
+
+   // 101 is the final answer, not an interim one to skip.
+   result_init(&r);
+   h = get("/switch", &r, NULL);
+   CHECK(wait_result(&r, false));
+   CHECK(r.status == 101 && r.done_status == 101 && r.error[0] == '\0');
+   if (r.error[0])
+      fprintf(stderr, "  101: %s\n", r.error);
    http_free(h);
    result_free(&r);
 
