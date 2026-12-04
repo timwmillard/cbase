@@ -709,6 +709,24 @@ static void test_backpressure(void) {
    websocket_free(w);
    client_free(&c);
 
+   // The budget includes the mask and any extended length field.
+   static const struct { size_t payload, header; } sizes[] = {
+       {125, 6}, {126, 8}, {65536, 14},
+   };
+   char *payload = calloc(65537, 1);
+   for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+      d = client_desc(&c);
+      d.max_send_buffer = sizes[i].payload + sizes[i].header;
+      w = open_to(d, "/echo");
+      WAIT(&c, c.opened);
+      CHECK(!websocket_send_binary(w, payload, sizes[i].payload + 1));
+      CHECK(websocket_send_binary(w, payload, sizes[i].payload));
+      WAIT(&c, c.messages >= 1);
+      websocket_free(w);
+      client_free(&c);
+   }
+   free(payload);
+
    // A server that reads nothing: sends back up to max_send_buffer.
    enum { LIMIT = 1 << 20, PIECE = 64 << 10 };
    d = client_desc(&c);

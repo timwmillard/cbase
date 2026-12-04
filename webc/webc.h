@@ -305,8 +305,8 @@ bool websocket_send_binary(websocket *w, const void *data, size_t len);
 // payload is too long, or in the browser (which has no ping API).
 bool websocket_ping(websocket *w, const void *data, size_t len);
 
-// Thread-safe. Bytes queued by websocket_send_* (with frame headers) that
-// have not been handed to the OS yet, like the browser's bufferedAmount.
+// Thread-safe. Bytes queued by websocket_send_* that have not been handed
+// to the OS yet. Native builds count frame headers too.
 size_t websocket_buffered_amount(websocket *w);
 
 // Thread-safe. Starts the close handshake; on_close follows.
@@ -4337,15 +4337,20 @@ static int websocket_parse_response(const char *buf, size_t len,
 
 /* Frames */
 
+static size_t websocket_frame_extended_length_size(size_t len) {
+   return len < 126 ? 0 : len <= UINT16_MAX ? 2 : 8;
+}
+
 static size_t websocket_frame_encode(uint8_t *out, int opcode,
                                      const void *payload, size_t len,
                                      const uint8_t mask[4]) {
    size_t n = 0;
    out[n++] = (uint8_t)(0x80 | opcode);
    uint8_t mask_bit = mask ? 0x80 : 0;
-   if (len < 126) {
+   size_t extended_size = websocket_frame_extended_length_size(len);
+   if (extended_size == 0) {
       out[n++] = (uint8_t)(mask_bit | len);
-   } else if (len <= 0xFFFF) {
+   } else if (extended_size == 2) {
       out[n++] = mask_bit | 126;
       out[n++] = (uint8_t)(len >> 8);
       out[n++] = (uint8_t)len;
@@ -5158,9 +5163,11 @@ websocket *websocket_start(const websocket_desc *desc,
 }
 
 static bool send_message(websocket *w, int op, const void *data, size_t len) {
+   size_t header = 6 + websocket_frame_extended_length_size(len); // masked
    net_mutex_lock(&w->lock);
    bool room = !w->max_send || (len <= w->max_send &&
-                                w->buffered <= w->max_send - len);
+                                header <= w->max_send - len &&
+                                w->buffered <= w->max_send - len - header);
    bool ok = w->open && !w->closing && room && queue_frame(w, op, data, len);
    if (ok)
       wake(w);
