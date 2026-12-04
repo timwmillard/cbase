@@ -515,6 +515,125 @@ void test_string_hash(void) {
    PASS(test_name);
 }
 
+/* ================================================================== */
+/* imap: i64 keys                                                     */
+/* ================================================================== */
+
+typedef IMAP(int) int_imap;
+typedef IMAP(bool) iset;
+
+/* basic put / index / at / contains, including 0, negatives and extremes */
+void test_imap_basic(void) {
+   const char *test_name = "imap_basic";
+   arena a = {0};
+
+   int_imap m = imap_init(&a);
+   ASSERT(imap_index(&m, 1) == -1, "index on empty imap is -1");
+   ASSERT(!imap_contains(&m, 0), "contains on empty imap is false");
+   ASSERT(imap_at(&m, 0) == NULL, "at on empty imap is NULL");
+
+   i64 ks[] = {0, 1, -1, 42, INT64_MIN, INT64_MAX};
+   for (int i = 0; i < 6; i++)
+      imap_put(&m, ks[i], i * 10);
+   ASSERT(m.len == 6, "six distinct keys, got %zu", (size_t)m.len);
+   for (int i = 0; i < 6; i++) {
+      isize j = imap_index(&m, ks[i]);
+      ASSERT(j >= 0 && m.keys[j] == ks[i] && m.values[j] == i * 10,
+             "key %lld round-trips", (long long)ks[i]);
+   }
+   imap_put(&m, -1, 99); /* overwrite */
+   ASSERT(m.len == 6, "overwrite does not add");
+   int *p = imap_at(&m, -1);
+   ASSERT(p && *p == 99, "overwrite updates value");
+   ASSERT(!imap_contains(&m, 2), "absent key not found");
+
+   /* u64 values round-trip through the i64 cast */
+   u64 big = 0xFFFFFFFFFFFFFFF0ULL;
+   imap_put(&m, (i64)big, 7);
+   isize j = imap_index(&m, (i64)big);
+   ASSERT(j >= 0 && (u64)m.keys[j] == big, "u64 key round-trips");
+
+   arena_release(&a);
+   PASS(test_name);
+}
+
+/* intern zero-initialises and counts */
+void test_imap_intern(void) {
+   const char *test_name = "imap_intern";
+   arena a = {0};
+
+   int_imap m = imap_init(&a);
+   int xs[] = {3, 1, 3, 3, -2, 1};
+   for (int i = 0; i < 6; i++) {
+      usize j = imap_intern(&m, xs[i]); /* not m.values[imap_intern()]: */
+      m.values[j]++;                    /* growth may move values[]    */
+   }
+   ASSERT(m.len == 3, "three distinct keys");
+   ASSERT(*(int *)imap_at(&m, 3) == 3, "3 counted three times");
+   ASSERT(*(int *)imap_at(&m, 1) == 2, "1 counted twice");
+   ASSERT(*(int *)imap_at(&m, -2) == 1, "-2 counted once");
+   ASSERT(m.keys[0] == 3 && m.keys[1] == 1 && m.keys[2] == -2,
+          "insertion order before any delete");
+
+   arena_release(&a);
+   PASS(test_name);
+}
+
+/* growth, delete churn, reserve and clear against a brute-force model */
+void test_imap_churn(void) {
+   const char *test_name = "imap_churn";
+   arena a = {0};
+
+   enum { N = 2000 };
+   static bool present[N];
+   memset(present, 0, sizeof present);
+
+   iset s = imap_init(&a);
+   imap_reserve(&s, 64);
+   ASSERT(s.cap >= 64, "reserve sizes dense arrays");
+
+   u64 r = 12345;
+   for (int step = 0; step < 20000; step++) {
+      r = r * 6364136223846793005ULL + 1442695040888963407ULL;
+      int k = (int)((r >> 33) % N);
+      i64 key = (i64)k * 1000003 - 500; /* spread out, some negative */
+      if ((r >> 20) & 1) {
+         imap_intern(&s, key);
+         present[k] = true;
+      } else {
+         bool removed = imap_del(&s, key);
+         ASSERT(removed == present[k], "del result matches model (k=%d)", k);
+         present[k] = false;
+      }
+   }
+   usize live = 0;
+   for (int k = 0; k < N; k++) {
+      live += present[k];
+      ASSERT(imap_contains(&s, (i64)k * 1000003 - 500) == present[k],
+             "membership matches model (k=%d)", k);
+   }
+   ASSERT(s.len == live, "len %zu == model %zu", (size_t)s.len, (size_t)live);
+   for (usize i = 0; i < s.len; i++)
+      ASSERT(imap_index(&s, s.keys[i]) == (isize)i, "dense index consistent");
+
+   imap_clear(&s);
+   ASSERT(s.len == 0 && !imap_contains(&s, -500), "clear empties the set");
+   imap_intern(&s, 5);
+   ASSERT(s.len == 1 && imap_contains(&s, 5), "usable after clear");
+
+   arena_release(&a);
+   PASS(test_name);
+}
+
+/* u64_hash: deterministic, distinct on small inputs */
+void test_u64_hash(void) {
+   const char *test_name = "u64_hash";
+   ASSERT(u64_hash(1) == u64_hash(1), "deterministic");
+   ASSERT(u64_hash(1) != u64_hash(2), "distinct inputs differ");
+   ASSERT(u64_hash(0) == 0, "splitmix finalizer fixes 0");
+   PASS(test_name);
+}
+
 int main(void) {
    printf(COLOR_BOLD "\nmap tests\n" COLOR_RESET "\n");
    test_map_init();
@@ -535,6 +654,10 @@ int main(void) {
    test_map_struct_values();
    test_map_string_values();
    test_string_hash();
+   test_imap_basic();
+   test_imap_intern();
+   test_imap_churn();
+   test_u64_hash();
 
    if (_failed == 0)
       printf("\n" COLOR_BOLD COLOR_GREEN "All tests passed." COLOR_RESET

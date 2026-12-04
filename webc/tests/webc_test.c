@@ -36,6 +36,7 @@ int main(void) {
    event_source_free(&p);
 
    CHECK(http_start(NULL, &(http_request){.url = "not a url"}) == NULL);
+   http_close_idle(); // nothing kept: a no-op
    CHECK(websocket_start(NULL, &(websocket_request){.url = "not a url"}) ==
          NULL);
 

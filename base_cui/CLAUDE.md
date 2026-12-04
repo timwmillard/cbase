@@ -6,12 +6,13 @@ base_cui is a starter for native desktop apps built with
 [CUI](https://github.com/yappologistic/CUI), an immediate-mode C UI library,
 together with `base.h` from cbase.
 
-- Targets: `app` (`src/main.c`)
+- Target: `app` (`src/main.c`; `app.app` on macOS)
 - Platforms: macOS (Metal renderer via `CUI_METAL`), Linux, Windows
 
 ```sh
 make        # cmake -B build && cmake --build build
-make run    # build and run ./build/app
+make run    # build and run ./build/app (or build/app.app)
+make macos | windows | linux   # packaged releases (see README.md)
 ```
 
 ## Generating UI: read the CUI docs first
@@ -150,6 +151,8 @@ deps/base.h      cbase base library
 deps/CUI/        CUI library, headers and docs (docs/ is the UI reference)
 src/main.c       the app: window and frame loop
 src/deps.c       implementations of single-header deps
+release/         macOS Info.plist and Linux .desktop templates for packaged builds
+.github/workflows/release.yml   builds all three platforms on a v* tag
 ```
 
 ## Writing C

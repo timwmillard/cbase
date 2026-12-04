@@ -7,6 +7,12 @@
  *    #define WEBC_IMPLEMENTATION
  *    #include "webc.h"
  *
+ * Best in a .c file of its own. Outside Windows the implementation defines
+ * _POSIX_C_SOURCE for that file, which hides non-POSIX names (usleep,
+ * MAP_ANONYMOUS, ...) from code after it, and its internal functions are
+ * static with plain names (request, decode, pool, ...) that code in the
+ * same file can't reuse.
+ *
  * Define NET_MALLOC, NET_REALLOC and NET_FREE there too for your own
  * allocator, NET_MAX_PER_HOST for the per-host request limit (6) and
  * NET_THREAD_STACK for the network threads' stack size (256 KiB).
@@ -154,7 +160,9 @@ typedef struct {
 
 // How to send it; one desc can serve many requests.
 typedef struct {
-   int connect_timeout_ms; // 0 = default (10 s)
+   // 0 = default (10 s). Also bounds the wait for a free connection when
+   // NET_MAX_PER_HOST requests to the host are already running.
+   int connect_timeout_ms;
    int idle_timeout_ms;    // 0 = default (120 s), -1 = none
    int timeout_ms;         // the whole request, redirects included; 0 = none
    size_t max_body_size;   // buffered mode: 0 = default (64 MiB)
@@ -168,6 +176,10 @@ typedef struct {
    // Run on a network thread: on_response once the head arrives, on_data for
    // each piece of the body, and on_done exactly once, last. A non-2xx status
    // is not an error; err is NULL on success. All optional.
+   //
+   // on_data's data is len bytes, valid during the call only and NOT
+   // NUL-terminated: use len, or copy it (the buffered body in on_done is
+   // NUL-terminated).
    //
    // Without on_data the body is buffered, like fetch's response.text():
    // on_done gets it in res->body. A body over max_body_size fails with
@@ -195,6 +207,14 @@ http *http_start(const http_desc *desc, const http_request *req);
 // is still running. Once it returns no callback is running and none will
 // start.
 void http_free(http *h);
+
+// Closes the connections kept open for reuse (keep-alive) to every host.
+// They are closed on their own after 30 s idle, but only when a later
+// request comes along; call this to let them go now, e.g. before exiting
+// (so leak checkers stay quiet) or after the network changed. Requests
+// that are running keep their connections. Any thread. A no-op in the
+// browser.
+void http_close_idle(void);
 
 // The value of a response header (case-insensitive name), or NULL. Not
 // NUL-terminated: *len is its length. Valid during on_response and on_done.
@@ -234,6 +254,10 @@ typedef struct {
    // on_open: protocol is the subprotocol the server chose from
    // websocket_request.protocols, "" for none; res is the handshake
    // response (101, headers for http_header), valid during the call.
+   //
+   // on_message: data is len bytes, valid during the call only, and NOT
+   // NUL-terminated (it may point into the receive buffer, followed by
+   // the next frame): use len, or copy it. Text is valid UTF-8.
    void (*on_open)(websocket *w, const char *protocol, const http_response *res,
                    void *user_data);
    void (*on_message)(websocket *w, const char *data, size_t len, bool binary,
@@ -336,8 +360,10 @@ struct event_source_parser {
    size_t line_len, line_cap;
    char *data;
    size_t data_len, data_cap;
-   char event[64];
+   char *event; // the event: field so far, "" (or NULL) for none
+   size_t event_cap;
    bool after_cr; // a following LF ends the same line
+   unsigned char bom; // bytes of a leading UTF-8 BOM seen; 4 once past it
 };
 
 // desc may be NULL for the defaults (and no callback).
@@ -1061,6 +1087,21 @@ enum { NET_READ = 1, NET_WRITE = 2, NET_WAKE = 4 };
 
 static net_conn *net_conn_new(void);
 
+// (Network.framework picks and races addresses itself.)
+#if !defined(__APPLE__) || defined(NET_BACKEND_UNIX)
+// The deadline for one of the addresses a host name resolved to, with
+// left_addrs (>= 1) still to try, this one included: an even share of the
+// time left before deadline. -1 (none) stays -1; 0 once deadline has passed.
+static int64_t addr_deadline(int64_t deadline, size_t left_addrs) {
+   if (deadline < 0)
+      return -1;
+   int64_t now = net_now_ms();
+   if (deadline <= now)
+      return 0;
+   return now + (deadline - now) / (int64_t)left_addrs;
+}
+#endif
+
 // Resolves host and connects, then does the TLS handshake and verifies the
 // certificate against host when tls is set, with opts (may be NULL; must
 // outlive the connection). False with net_conn_error set.
@@ -1106,6 +1147,13 @@ static long net_conn_read_some(net_conn *c, void *buf, size_t n,
 static const char *net_conn_error(const net_conn *c);
 static int net_conn_code(const net_conn *c);
 
+// After NET_CONN_EOF on a TLS connection: whether the peer closed without
+// ending TLS (no close_notify), so the end of the data can't be told from
+// a cut connection. Framed data (lengths) doesn't need it; data that runs
+// until the close does. Always false for plain TCP, and on the
+// Network.framework backend, which doesn't report it.
+static bool net_conn_unclean_eof(const net_conn *c);
+
 static void net_conn_free(net_conn *c);
 
 /* Picks the core's backend for this platform. Define NET_BACKEND_UNIX to use
@@ -1131,8 +1179,8 @@ static void net_conn_free(net_conn *c);
 
 // Bytes handed to nw_connection_send and not yet confirmed. Above this,
 // write returns NET_CONN_AGAIN.
-#define SEND_LIMIT (1u << 20)
-#define RECEIVE_MAX 65536
+#define NET_SEND_LIMIT (1u << 20)
+#define NET_RECEIVE_MAX 65536
 
 struct net_conn {
    pthread_mutex_t lock;
@@ -1169,6 +1217,11 @@ static const char *net_conn_error(const net_conn *c) {
 
 static int net_conn_code(const net_conn *c) {
    return c->code;
+}
+
+static bool net_conn_unclean_eof(const net_conn *c) {
+   (void)c;
+   return false;
 }
 
 /* Errors */
@@ -1420,7 +1473,7 @@ static bool claim_receive(net_conn *c) {
 
 static void issue_receive(net_conn *c) {
    nw_connection_receive(
-       c->conn, 1, RECEIVE_MAX,
+       c->conn, 1, NET_RECEIVE_MAX,
        ^(dispatch_data_t content, nw_content_context_t context,
          bool is_complete, nw_error_t error) {
          pthread_mutex_lock(&c->lock);
@@ -1434,7 +1487,7 @@ static void issue_receive(net_conn *c) {
                   c->in_len -= c->in_pos;
                   c->in_pos = 0;
                }
-               size_t cap = c->in_cap ? c->in_cap : RECEIVE_MAX;
+               size_t cap = c->in_cap ? c->in_cap : NET_RECEIVE_MAX;
                while (cap < c->in_len + size)
                   cap *= 2;
                uint8_t *p = cap > c->in_cap ? NET_REALLOC(c->in, cap) : c->in;
@@ -1492,7 +1545,11 @@ static long net_conn_read(net_conn *c, void *buf, size_t n) {
    } else {
       r = NET_CONN_AGAIN;
    }
-   bool receive = claim_receive(c);
+   // Receive more only once what is buffered is nearly used up: the reader
+   // takes 16 KiB at a time, a receive brings up to 64 KiB, and receiving
+   // on every read let a fast peer fill memory faster than a slow consumer
+   // (on_data, on_message) drained it. TCP's window does the rest.
+   bool receive = c->in_len - c->in_pos < NET_RECEIVE_MAX && claim_receive(c);
    pthread_mutex_unlock(&c->lock);
    if (receive)
       issue_receive(c);
@@ -1507,11 +1564,11 @@ static long net_conn_write(net_conn *c, const void *buf, size_t n) {
       pthread_mutex_unlock(&c->lock);
       return NET_CONN_ERR;
    }
-   if (c->send_bytes >= SEND_LIMIT) {
+   if (c->send_bytes >= NET_SEND_LIMIT) {
       pthread_mutex_unlock(&c->lock);
       return NET_CONN_AGAIN;
    }
-   size_t k = n < SEND_LIMIT ? n : SEND_LIMIT;
+   size_t k = n < NET_SEND_LIMIT ? n : NET_SEND_LIMIT;
    c->send_bytes += k;
    c->pending++;
    pthread_mutex_unlock(&c->lock);
@@ -1553,7 +1610,7 @@ static int net_conn_wait(net_conn *c, int events, int64_t deadline) {
       if ((events & NET_READ) &&
           (c->in_pos < c->in_len || c->eof || c->failed))
          ready |= NET_READ;
-      if ((events & NET_WRITE) && (c->send_bytes < SEND_LIMIT || c->failed))
+      if ((events & NET_WRITE) && (c->send_bytes < NET_SEND_LIMIT || c->failed))
          ready |= NET_WRITE;
       if (ready)
          break;
@@ -1624,6 +1681,12 @@ static void net_conn_free(net_conn *c) {
 #include <windows.h>
 #include <wincrypt.h>
 #define SECURITY_WIN32
+// SCH_CREDENTIALS (for TLS 1.3) is only declared with this, and needs
+// UNICODE_STRING from <subauth.h>.
+#ifndef SCHANNEL_USE_BLACKLISTS
+#define SCHANNEL_USE_BLACKLISTS
+#endif
+#include <subauth.h>
 #include <schannel.h>
 #include <security.h>
 
@@ -1647,6 +1710,7 @@ struct net_conn {
    char *out;
    size_t out_len, out_pos, out_cap;
    bool eof;
+   bool unclean_eof; // TCP closed without close_notify
 
    int code;
    char error[256];
@@ -1757,6 +1821,10 @@ static int net_conn_code(const net_conn *c) {
    return c->code;
 }
 
+static bool net_conn_unclean_eof(const net_conn *c) {
+   return c->unclean_eof;
+}
+
 static void net_conn_wake(net_conn *c) {
    sendto(c->wake, "x", 1, 0, (struct sockaddr *)&c->wake_addr,
           sizeof(c->wake_addr));
@@ -1842,17 +1910,17 @@ static int select_socket(net_conn *c, bool rd, bool wr, int64_t deadline) {
          tv.tv_usec = (long)(left % 1000) * 1000;
          ptv = &tv;
       }
-      fd_set rs, websocket, es;
+      fd_set rs, ws, es;
       FD_ZERO(&rs);
-      FD_ZERO(&websocket);
+      FD_ZERO(&ws);
       FD_ZERO(&es);
       FD_SET(c->wake, &rs);
       if (rd)
          FD_SET(c->sock, &rs);
       if (wr)
-         FD_SET(c->sock, &websocket);
+         FD_SET(c->sock, &ws);
       FD_SET(c->sock, &es);
-      int r = select(0, &rs, &websocket, &es, ptv);
+      int r = select(0, &rs, &ws, &es, ptv);
       if (r == SOCKET_ERROR) {
          win_error(c, NET_ERR_CLOSED, "select", (DWORD)WSAGetLastError());
          return NET_CONN_ERR;
@@ -1864,7 +1932,7 @@ static int select_socket(net_conn *c, bool rd, bool wr, int64_t deadline) {
             continue;
          ready |= NET_WAKE;
       }
-      if (FD_ISSET(c->sock, &rs) || FD_ISSET(c->sock, &websocket) ||
+      if (FD_ISSET(c->sock, &rs) || FD_ISSET(c->sock, &ws) ||
           FD_ISSET(c->sock, &es))
          ready |= NET_READ | NET_WRITE;
       if (ready)
@@ -1923,7 +1991,7 @@ static long sock_write(net_conn *c, const void *buf, size_t n) {
 
 /* TLS */
 
-#define TLS_FLAGS                                                              \
+#define NET_TLS_FLAGS                                                              \
    (ISC_REQ_USE_SUPPLIED_CREDS | ISC_REQ_ALLOCATE_MEMORY |                     \
     ISC_REQ_CONFIDENTIALITY | ISC_REQ_REPLAY_DETECT |                          \
     ISC_REQ_SEQUENCE_DETECT | ISC_REQ_STREAM)
@@ -1972,7 +2040,7 @@ static SECURITY_STATUS handshake_step(net_conn *c, const char *host,
    SecBufferDesc out_desc = {SECBUFFER_VERSION, 1, out_bufs};
    DWORD flags = 0;
    SECURITY_STATUS st = InitializeSecurityContextA(
-       &c->cred, first ? NULL : &c->ctx, (SEC_CHAR *)host, TLS_FLAGS, 0, 0,
+       &c->cred, first ? NULL : &c->ctx, (SEC_CHAR *)host, NET_TLS_FLAGS, 0, 0,
        first ? NULL : &in_desc, 0, first ? &c->ctx : NULL, &out_desc, &flags,
        NULL);
    if (first && (st == SEC_E_OK || st == SEC_I_CONTINUE_NEEDED))
@@ -2101,17 +2169,33 @@ static bool tls_start(net_conn *c, const char *host, const net_tls *opts,
    c->tls = true;
    bool skip = opts && opts->insecure_skip_verify;
    bool own_ca = !skip && opts && opts->ca_pem;
-   SCHANNEL_CRED cred = {0};
-   cred.dwVersion = SCHANNEL_CRED_VERSION;
    // Protocol versions follow the system's policy; validation is automatic,
    // against the Windows certificate store and the host name, unless
    // net_tls asks for something else (then it is ours, or none).
-   cred.dwFlags = SCH_USE_STRONG_CRYPTO | SCH_CRED_NO_DEFAULT_CREDS |
-                  (skip || own_ca ? SCH_CRED_MANUAL_CRED_VALIDATION
-                                  : SCH_CRED_AUTO_CRED_VALIDATION);
-   SECURITY_STATUS st = AcquireCredentialsHandleA(
-       NULL, (SEC_CHAR *)UNISP_NAME_A, SECPKG_CRED_OUTBOUND, NULL, &cred, NULL,
-       NULL, &c->cred, NULL);
+   DWORD flags = SCH_USE_STRONG_CRYPTO | SCH_CRED_NO_DEFAULT_CREDS |
+                 (skip || own_ca ? SCH_CRED_MANUAL_CRED_VALIDATION
+                                 : SCH_CRED_AUTO_CRED_VALIDATION);
+   SECURITY_STATUS st = SEC_E_UNSUPPORTED_FUNCTION;
+#if defined(SCHANNEL_USE_BLACKLISTS) && defined(SCH_CREDENTIALS_VERSION)
+   // SCH_CREDENTIALS (Windows 10 1809 and later) is what lets SChannel
+   // negotiate TLS 1.3 where the system allows it (Windows 11, Server
+   // 2022); with the older SCHANNEL_CRED it stops at TLS 1.2.
+   SCH_CREDENTIALS cred13 = {0};
+   cred13.dwVersion = SCH_CREDENTIALS_VERSION;
+   cred13.dwFlags = flags;
+   st = AcquireCredentialsHandleA(NULL, (SEC_CHAR *)UNISP_NAME_A,
+                                  SECPKG_CRED_OUTBOUND, NULL, &cred13, NULL,
+                                  NULL, &c->cred, NULL);
+#endif
+   if (st != SEC_E_OK) {
+      // Older Windows (or SDK): the deprecated structure, TLS 1.2 at most.
+      SCHANNEL_CRED cred = {0};
+      cred.dwVersion = SCHANNEL_CRED_VERSION;
+      cred.dwFlags = flags;
+      st = AcquireCredentialsHandleA(NULL, (SEC_CHAR *)UNISP_NAME_A,
+                                     SECPKG_CRED_OUTBOUND, NULL, &cred, NULL,
+                                     NULL, &c->cred, NULL);
+   }
    if (st != SEC_E_OK) {
       tls_error(c, st);
       return false;
@@ -2245,6 +2329,8 @@ static long tls_read(net_conn *c, void *buf, size_t n) {
          c->incomplete = true;
       }
       long r = receive_more(c);
+      if (r == NET_CONN_EOF)
+         c->unclean_eof = true; // no SEC_I_CONTEXT_EXPIRED (close_notify)
       if (r <= 0)
          return r;
       c->incomplete = false;
@@ -2439,9 +2525,21 @@ static bool dial_tcp(net_conn *c, const char *host, int port,
    if (!resolve(c, host, port_str, deadline, &list))
       return false;
 
+   // Each address gets an even share of the time left, so one that never
+   // answers (a broken IPv6 route, say) can't use up the whole connect
+   // timeout before the next is tried; the last gets all that remains.
+   size_t n_addrs = 0;
+   for (struct addrinfo *a = list; a; a = a->ai_next)
+      n_addrs++;
    DWORD last = 0;
    bool timed_out = false;
-   for (struct addrinfo *a = list; a; a = a->ai_next) {
+   size_t tried = 0;
+   for (struct addrinfo *a = list; a; a = a->ai_next, tried++) {
+      int64_t attempt = addr_deadline(deadline, n_addrs - tried);
+      if (attempt == 0) {
+         timed_out = true; // the whole deadline has passed
+         break;
+      }
       SOCKET s = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
       if (s == INVALID_SOCKET) {
          last = (DWORD)WSAGetLastError();
@@ -2460,7 +2558,7 @@ static bool dial_tcp(net_conn *c, const char *host, int port,
       if (WSAGetLastError() == WSAEWOULDBLOCK) {
          int r;
          do // a wake-up while dialing means nothing yet
-            r = select_socket(c, false, true, deadline);
+            r = select_socket(c, false, true, attempt);
          while (r == NET_WAKE);
          int so_error = 0, len = sizeof(so_error);
          if (r > 0 &&
@@ -2477,14 +2575,13 @@ static bool dial_tcp(net_conn *c, const char *host, int port,
             return false; // cancelled; select_socket set the error
          }
          timed_out = r == 0;
-         last = (DWORD)so_error;
+         last = timed_out ? (DWORD)WSAETIMEDOUT : (DWORD)so_error;
       } else {
+         timed_out = false;
          last = (DWORD)WSAGetLastError();
       }
       closesocket(s);
       c->sock = INVALID_SOCKET;
-      if (timed_out)
-         break;
    }
    freeaddrinfo(list);
    if (timed_out) {
@@ -2585,6 +2682,7 @@ static struct {
    X509_STORE *(*SSL_CTX_get_cert_store)(const SSL_CTX *);
    int (*X509_STORE_add_cert)(X509_STORE *, X509 *);
    unsigned long (*ERR_get_error)(void);
+   unsigned long (*ERR_peek_error)(void);
    void (*ERR_error_string_n)(unsigned long, char *, size_t);
    void (*ERR_clear_error)(void);
    bool loaded;
@@ -2659,6 +2757,7 @@ static void load_libssl(void) {
    OPTIONAL(SSL_CTX_get_cert_store);
    OPTIONAL(X509_STORE_add_cert);
    OPTIONAL(ERR_get_error);
+   OPTIONAL(ERR_peek_error);
    OPTIONAL(ERR_error_string_n);
    OPTIONAL(ERR_clear_error);
 #undef REQUIRED
@@ -2676,6 +2775,7 @@ struct net_conn {
    SSL *ssl;
    // What TLS needs before a read or write can go on (POLLIN or POLLOUT).
    short read_wants, write_wants;
+   bool unclean_eof; // TCP closed without close_notify
    int code;
    char error[256];
 };
@@ -2720,6 +2820,10 @@ static const char *net_conn_error(const net_conn *c) {
 
 static int net_conn_code(const net_conn *c) {
    return c->code;
+}
+
+static bool net_conn_unclean_eof(const net_conn *c) {
+   return c->unclean_eof;
 }
 
 static void net_conn_wake(net_conn *c) {
@@ -2800,6 +2904,13 @@ static const char *ssl_error_string(char *buf, size_t cap) {
    return errno ? strerror(errno) : "TLS error";
 }
 
+// OpenSSL 3's error for a peer that closed TCP without close_notify:
+// ERR_LIB_SSL (20), SSL_R_UNEXPECTED_EOF_WHILE_READING (294).
+static bool unexpected_eof(void) {
+   unsigned long e = ssl.ERR_peek_error ? ssl.ERR_peek_error() : 0;
+   return e && ((e >> 23) & 0xFF) == 20 && (e & 0x7FFFFF) == 294;
+}
+
 static long tls_result(net_conn *c, int r, short *want) {
    if (r > 0)
       return r;
@@ -2813,10 +2924,18 @@ static long tls_result(net_conn *c, int r, short *want) {
    case SSL_ERROR_ZERO_RETURN:
       return NET_CONN_EOF;
    case SSL_ERROR_SYSCALL:
-      if (r == 0 && errno == 0)
-         return NET_CONN_EOF; // closed without close_notify (OpenSSL 1.1)
+      if (r == 0 && errno == 0) {
+         c->unclean_eof = true; // closed without close_notify (OpenSSL 1.1)
+         return NET_CONN_EOF;
+      }
       // fall through
    default: {
+      if (unexpected_eof()) { // the same, from OpenSSL 3
+         if (ssl.ERR_clear_error)
+            ssl.ERR_clear_error();
+         c->unclean_eof = true;
+         return NET_CONN_EOF;
+      }
       char buf[200];
       NET_CONN_FAIL(c, NET_ERR_TLS, "TLS: %s",
                     ssl_error_string(buf, sizeof(buf)));
@@ -2926,7 +3045,26 @@ static void dns_run(void *arg) {
    }
 #endif
    struct addrinfo *list = NULL;
-   int gai = getaddrinfo(j->host, j->port, &dns_hints, &list);
+   int gai;
+#ifdef NET_TEST_HOOKS
+   // Two addresses, for the tests: *.blackhole.test is 127.0.0.2, where
+   // the tests' silent listener drops connections, then 127.0.0.1.
+   if (n > 15 && strcmp(j->host + n - 15, ".blackhole.test") == 0) {
+      struct addrinfo *second = NULL;
+      gai = getaddrinfo("127.0.0.2", j->port, &dns_hints, &list);
+      if (gai == 0 &&
+          (gai = getaddrinfo("127.0.0.1", j->port, &dns_hints, &second)) == 0) {
+         struct addrinfo *last = list;
+         while (last->ai_next)
+            last = last->ai_next;
+         last->ai_next = second; // freeaddrinfo walks the whole chain
+      } else if (list) {
+         freeaddrinfo(list);
+         list = NULL;
+      }
+   } else
+#endif
+      gai = getaddrinfo(j->host, j->port, &dns_hints, &list);
    pthread_mutex_lock(&j->lock);
    j->list = list;
    j->gai = gai;
@@ -3019,9 +3157,21 @@ static bool dial_tcp(net_conn *c, const char *host, int port,
    if (!resolve(c, host, port_str, deadline, &list))
       return false;
 
+   // Each address gets an even share of the time left, so one that never
+   // answers (a broken IPv6 route, say) can't use up the whole connect
+   // timeout before the next is tried; the last gets all that remains.
+   size_t n_addrs = 0;
+   for (struct addrinfo *a = list; a; a = a->ai_next)
+      n_addrs++;
    int last_errno = 0;
    bool timed_out = false;
-   for (struct addrinfo *a = list; a; a = a->ai_next) {
+   size_t tried = 0;
+   for (struct addrinfo *a = list; a; a = a->ai_next, tried++) {
+      int64_t attempt = addr_deadline(deadline, n_addrs - tried);
+      if (attempt == 0) {
+         timed_out = true; // the whole deadline has passed
+         break;
+      }
       int fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
       if (fd < 0) {
          last_errno = errno;
@@ -3042,7 +3192,7 @@ static bool dial_tcp(net_conn *c, const char *host, int port,
       if (errno == EINPROGRESS) {
          int r;
          do // a wake-up while dialing means nothing yet
-            r = poll_socket(c, POLLOUT, deadline);
+            r = poll_socket(c, POLLOUT, attempt);
          while (r == NET_WAKE);
          int so_error = 0;
          socklen_t len = sizeof(so_error);
@@ -3059,14 +3209,13 @@ static bool dial_tcp(net_conn *c, const char *host, int port,
             return false; // cancelled; poll_socket set the error
          }
          timed_out = r == 0;
-         last_errno = so_error;
+         last_errno = timed_out ? ETIMEDOUT : so_error;
       } else {
+         timed_out = false;
          last_errno = errno;
       }
       close(fd);
       c->fd = -1;
-      if (timed_out)
-         break;
    }
    freeaddrinfo(list);
    if (timed_out)
@@ -3106,6 +3255,106 @@ static int add_ca_pem(SSL_CTX *ctx, const char *pem) {
    return n;
 }
 
+// A configured SSL_CTX: TLS 1.2 minimum, the system's certificates (plus
+// ca_pem's when verifying). NULL with c's error set.
+static SSL_CTX *new_ctx(net_conn *c, bool verify, const char *ca_pem) {
+   SSL_CTX *ctx = ssl.SSL_CTX_new(ssl.TLS_client_method());
+   if (!ctx) {
+      NET_CONN_FAIL(c, NET_ERR_TLS, "TLS: cannot create context");
+      return NULL;
+   }
+   if (ssl.SSL_CTX_set_min_proto_version)
+      ssl.SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
+   else
+      ssl.SSL_CTX_ctrl(ctx, SSL_CTRL_SET_MIN_PROTO_VERSION, TLS1_2_VERSION,
+                       NULL);
+   ssl.SSL_CTX_ctrl(ctx, SSL_CTRL_MODE,
+                    SSL_MODE_ENABLE_PARTIAL_WRITE |
+                        SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER,
+                    NULL);
+   ssl.SSL_CTX_set_verify(ctx, verify ? SSL_VERIFY_PEER : 0, NULL);
+   if (verify) {
+      ssl.SSL_CTX_set_default_verify_paths(ctx);
+      // For systems whose libssl was built with another default directory.
+      static const char *const bundles[] = {
+          "/etc/ssl/cert.pem",                      // BSDs, Alpine, macOS
+          "/etc/ssl/certs/ca-certificates.crt",     // Debian, Ubuntu, Arch
+          "/etc/pki/tls/certs/ca-bundle.crt",       // Fedora, RHEL
+          "/etc/ssl/ca-bundle.pem",                 // openSUSE
+          "/usr/local/share/certs/ca-root-nss.crt", // FreeBSD ca_root_nss
+          NULL,
+      };
+      for (int i = 0; bundles[i]; i++) {
+         if (access(bundles[i], R_OK) == 0)
+            ssl.SSL_CTX_load_verify_locations(ctx, bundles[i], NULL);
+      }
+      if (ssl.ERR_clear_error)
+         ssl.ERR_clear_error();
+      if (ca_pem && add_ca_pem(ctx, ca_pem) == 0) {
+         ssl.SSL_CTX_free(ctx);
+         NET_CONN_FAIL(c, NET_ERR_CERT,
+                       "TLS: no certificate in ca_pem (or libssl can't read it)");
+         return NULL;
+      }
+   }
+   return ctx;
+}
+
+/* Building an SSL_CTX reads and parses the system's certificate bundles,
+ * tens of milliseconds, so contexts are made once per TLS configuration and
+ * shared (an SSL_CTX is safe to use from many threads once configured).
+ * They live until the process exits. Past NET_CTX_CACHE_MAX configurations
+ * (distinct ca_pem strings), connections get a context of their own. */
+
+#define NET_CTX_CACHE_MAX 8
+
+static struct {
+   pthread_mutex_t lock;
+   size_t n;
+   struct {
+      bool verify;
+      char *ca_pem; // NULL: the system's certificates only
+      SSL_CTX *ctx;
+   } entries[NET_CTX_CACHE_MAX];
+} ctx_cache = {PTHREAD_MUTEX_INITIALIZER, 0, {{0}}};
+
+// The context for (verify, ca_pem). *owned: the caller must free it.
+static SSL_CTX *shared_ctx(net_conn *c, bool verify, const char *ca_pem,
+                           bool *owned) {
+   if (!verify)
+      ca_pem = NULL; // not used without verification
+   *owned = false;
+   pthread_mutex_lock(&ctx_cache.lock);
+   for (size_t i = 0; i < ctx_cache.n; i++) {
+      if (ctx_cache.entries[i].verify == verify &&
+          (ctx_cache.entries[i].ca_pem == NULL) == (ca_pem == NULL) &&
+          (!ca_pem || strcmp(ctx_cache.entries[i].ca_pem, ca_pem) == 0)) {
+         SSL_CTX *ctx = ctx_cache.entries[i].ctx;
+         pthread_mutex_unlock(&ctx_cache.lock);
+         return ctx;
+      }
+   }
+   // Built under the lock, so concurrent first connections share one.
+   SSL_CTX *ctx = new_ctx(c, verify, ca_pem);
+   char *key = NULL;
+   if (ctx && ca_pem) {
+      size_t n = strlen(ca_pem) + 1;
+      if ((key = NET_MALLOC(n)))
+         memcpy(key, ca_pem, n);
+   }
+   if (ctx && ctx_cache.n < NET_CTX_CACHE_MAX && (key || !ca_pem)) {
+      ctx_cache.entries[ctx_cache.n].verify = verify;
+      ctx_cache.entries[ctx_cache.n].ca_pem = key;
+      ctx_cache.entries[ctx_cache.n].ctx = ctx;
+      ctx_cache.n++;
+   } else {
+      NET_FREE(key);
+      *owned = ctx != NULL;
+   }
+   pthread_mutex_unlock(&ctx_cache.lock);
+   return ctx;
+}
+
 static bool tls_start(net_conn *c, const char *host, const net_tls *opts,
                       int64_t deadline) {
    bool verify = !(opts && opts->insecure_skip_verify);
@@ -3115,46 +3364,16 @@ static bool tls_start(net_conn *c, const char *host, const net_tls *opts,
       return false;
    }
 
-   c->ctx = ssl.SSL_CTX_new(ssl.TLS_client_method());
-   if (!c->ctx) {
-      NET_CONN_FAIL(c, NET_ERR_TLS, "TLS: cannot create context");
+   bool owned;
+   SSL_CTX *ctx = shared_ctx(c, verify, opts ? opts->ca_pem : NULL, &owned);
+   if (!ctx)
       return false;
-   }
-   if (ssl.SSL_CTX_set_min_proto_version)
-      ssl.SSL_CTX_set_min_proto_version(c->ctx, TLS1_2_VERSION);
-   else
-      ssl.SSL_CTX_ctrl(c->ctx, SSL_CTRL_SET_MIN_PROTO_VERSION, TLS1_2_VERSION,
-                       NULL);
-   ssl.SSL_CTX_ctrl(c->ctx, SSL_CTRL_MODE,
-                    SSL_MODE_ENABLE_PARTIAL_WRITE |
-                        SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER,
-                    NULL);
-   ssl.SSL_CTX_set_verify(c->ctx, verify ? SSL_VERIFY_PEER : 0, NULL);
-   ssl.SSL_CTX_set_default_verify_paths(c->ctx);
-   // For systems whose libssl was built with another default directory.
-   static const char *const bundles[] = {
-       "/etc/ssl/cert.pem",                      // BSDs, Alpine, macOS
-       "/etc/ssl/certs/ca-certificates.crt",     // Debian, Ubuntu, Arch
-       "/etc/pki/tls/certs/ca-bundle.crt",       // Fedora, RHEL
-       "/etc/ssl/ca-bundle.pem",                 // openSUSE
-       "/usr/local/share/certs/ca-root-nss.crt", // FreeBSD ca_root_nss
-       NULL,
-   };
-   for (int i = 0; bundles[i]; i++) {
-      if (access(bundles[i], R_OK) == 0)
-         ssl.SSL_CTX_load_verify_locations(c->ctx, bundles[i], NULL);
-   }
-   if (ssl.ERR_clear_error)
-      ssl.ERR_clear_error();
+   if (owned)
+      c->ctx = ctx; // freed with the connection
 
-   c->ssl = ssl.SSL_new(c->ctx);
+   c->ssl = ssl.SSL_new(ctx);
    if (!c->ssl || !ssl.SSL_set_fd(c->ssl, c->fd)) {
       NET_CONN_FAIL(c, NET_ERR_TLS, "TLS: cannot create connection");
-      return false;
-   }
-   if (verify && opts && opts->ca_pem && add_ca_pem(c->ctx, opts->ca_pem) == 0) {
-      NET_CONN_FAIL(c, NET_ERR_CERT,
-                    "TLS: no certificate in ca_pem (or libssl can't read it)");
       return false;
    }
 
@@ -3186,11 +3405,11 @@ static bool tls_start(net_conn *c, const char *host, const net_tls *opts,
       short want = 0;
       long res = tls_result(c, r, &want);
       if (res != NET_CONN_AGAIN) {
-         long verify = ssl.SSL_get_verify_result(c->ssl);
-         if (verify != 0)
+         long verdict = ssl.SSL_get_verify_result(c->ssl);
+         if (verdict != 0)
             NET_CONN_FAIL(c, NET_ERR_CERT, "TLS: certificate verify failed: %s",
                      ssl.X509_verify_cert_error_string
-                         ? ssl.X509_verify_cert_error_string(verify)
+                         ? ssl.X509_verify_cert_error_string(verdict)
                          : "see X509_V_ERR codes");
          else if (res == NET_CONN_EOF)
             NET_CONN_FAIL(c, NET_ERR_TLS,
@@ -3368,7 +3587,8 @@ static bool http_header_is(const char *line, const char *name);
 
 // The request head: request line, Host, the caller's headers ("Name: value",
 // NULL-terminated, may be NULL), a User-Agent unless one was given,
-// and Content-Length when has_body; no Connection header, so HTTP/1.1
+// and Content-Length when has_body (0 for POST, PUT and PATCH without
+// one); no Connection header, so HTTP/1.1
 // keep-alive applies. The caller's Host and
 // User-Agent replace the library's; its Content-Length, Transfer-Encoding
 // and Connection are dropped, since the library frames the body. Returns the
@@ -3471,6 +3691,11 @@ static int http_build_request(char *out, size_t cap, const char *method,
       APPEND("User-Agent: webc/" WEBC_VERSION "\r\n");
    if (has_body)
       APPEND("Content-Length: %zu\r\n", body_len);
+   else if (strcmp(method, "POST") == 0 || strcmp(method, "PUT") == 0 ||
+            strcmp(method, "PATCH") == 0)
+      // Methods that expect a body say there is none, as fetch does: some
+      // servers refuse them without a length (411 Length Required).
+      APPEND("Content-Length: 0\r\n");
    APPEND("\r\n"); // HTTP/1.1: the connection stays open (keep-alive)
 #undef APPEND
    return (int)n;
@@ -4210,6 +4435,8 @@ static bool grow(uint8_t **buf, size_t *cap, size_t need) {
 
 static bool websocket_reader_feed(websocket_reader *r, const void *data,
                                   size_t len) {
+   if (!len)
+      return true; // nothing to add (and r->in may still be NULL)
    if (r->in_pos) {
       memmove(r->in, r->in + r->in_pos, r->in_len - r->in_pos);
       r->in_len -= r->in_pos;
@@ -4370,10 +4597,11 @@ static websocket_event websocket_reader_next(websocket_reader *r) {
 // The browser build has its own backend, after the #else.
 #ifndef __EMSCRIPTEN__
 
-#define DEFAULT_CONNECT_TIMEOUT_MS 10000
-#define DEFAULT_PING_INTERVAL_MS   30000
-#define DEFAULT_MAX_MESSAGE        (16u << 20)
-#define CLOSE_TIMEOUT_MS           5000
+#define NET_DEFAULT_CONNECT_TIMEOUT_MS 10000
+#define NET_DEFAULT_PING_INTERVAL_MS   30000
+#define NET_DEFAULT_MAX_MESSAGE        (16u << 20)
+#define NET_CLOSE_TIMEOUT_MS           5000
+#define NET_WS_READS_PER_TURN          8 // of 16 KiB, between writes and timers
 
 struct websocket {
    void (*on_open)(websocket *w, const char *protocol, const http_response *res,
@@ -4647,7 +4875,7 @@ static void run_open(websocket *w, int *code, char *reason, net_error *err) {
          break;
       if (user_closing && !sent_close) {
          sent_close = true;
-         close_deadline = net_now_ms() + CLOSE_TIMEOUT_MS;
+         close_deadline = net_now_ms() + NET_CLOSE_TIMEOUT_MS;
          net_mutex_lock(&w->lock);
          *code = w->close_code;
          snprintf(reason, 124, "%s", w->close_reason);
@@ -4690,8 +4918,10 @@ static void run_open(websocket *w, int *code, char *reason, net_error *err) {
          break;
       }
 
-      // Read whatever is there.
-      for (;;) {
+      // Read what is there, but at most NET_WS_READS_PER_TURN buffers before
+      // going round again: a peer that keeps the socket readable must not
+      // hold up our writes (pongs, sends, the close) or the timers.
+      for (int reads = 0; reads < NET_WS_READS_PER_TURN; reads++) {
          uint8_t buf[16384];
          long n = net_conn_read(w->conn, buf, sizeof(buf));
          if (n == NET_CONN_AGAIN)
@@ -4885,13 +5115,13 @@ websocket *websocket_start(const websocket_desc *desc,
    w->max_send = o.max_send_buffer;
    w->connect_timeout_ms = o.connect_timeout_ms > 0
                                ? o.connect_timeout_ms
-                               : DEFAULT_CONNECT_TIMEOUT_MS;
-   w->ping_interval_ms = o.ping_interval_ms == 0  ? DEFAULT_PING_INTERVAL_MS
+                               : NET_DEFAULT_CONNECT_TIMEOUT_MS;
+   w->ping_interval_ms = o.ping_interval_ms == 0  ? NET_DEFAULT_PING_INTERVAL_MS
                          : o.ping_interval_ms < 0 ? 0
                                                   : o.ping_interval_ms;
    websocket_reader_init(&w->reader, false,
                          o.max_message_size ? o.max_message_size
-                                            : DEFAULT_MAX_MESSAGE);
+                                            : NET_DEFAULT_MAX_MESSAGE);
    net_random(&w->rng, sizeof(w->rng));
    w->rng |= 1; // xorshift must not start at zero
    net_mutex_init(&w->lock);
@@ -5246,7 +5476,7 @@ void websocket_free(websocket *w) {
  * Requests share a small pool: at most NET_MAX_PER_HOST run at once per
  * (host, port, tls), like a browser, and a connection whose response ended
  * cleanly is kept for the next request there (keep-alive) for up to
- * POOL_IDLE_MS.
+ * NET_POOL_IDLE_MS.
  *
  * Locks: cb_lock is held while a callback runs (so http_free can wait for
  * it); lock guards conn and the flags; pool.lock guards the pool. Order:
@@ -5256,12 +5486,12 @@ void websocket_free(websocket *w) {
 // The browser build has its own backend, after the #else.
 #ifndef __EMSCRIPTEN__
 
-#define DEFAULT_CONNECT_TIMEOUT_MS 10000
-#define DEFAULT_IDLE_TIMEOUT_MS    120000
-#define DEFAULT_MAX_BODY_SIZE      ((size_t)64 << 20)
-#define DEFAULT_MAX_REDIRECTS      5
-#define READ_SIZE                  16384
-#define POOL_IDLE_MS               30000
+#define NET_DEFAULT_CONNECT_TIMEOUT_MS 10000
+#define NET_DEFAULT_IDLE_TIMEOUT_MS    120000
+#define NET_DEFAULT_MAX_BODY_SIZE      ((size_t)64 << 20)
+#define NET_DEFAULT_MAX_REDIRECTS      5
+#define NET_READ_SIZE                  16384
+#define NET_POOL_IDLE_MS               30000
 
 #ifndef NET_MAX_PER_HOST
 #define NET_MAX_PER_HOST 6 // requests at once to one (host, port, tls)
@@ -5519,15 +5749,16 @@ static pool_host *pool_find(const char *host, int port, bool tls,
    return p;
 }
 
-// pool.lock held. Moves idle connections past POOL_IDLE_MS into out (up to
-// cap; the rest go next time) and drops unused entries. Returns how many.
-static size_t pool_expire(net_conn **out, size_t cap) {
+// pool.lock held. Moves idle connections past NET_POOL_IDLE_MS (all of them
+// with all) into out (up to cap; the rest go next time) and drops unused
+// entries. Returns how many.
+static size_t pool_expire(net_conn **out, size_t cap, bool all) {
    int64_t now = net_now_ms();
    size_t n = 0;
    for (size_t i = 0; i < pool.n;) {
       pool_host *p = &pool.hosts[i];
       for (int k = 0; k < p->n_idle && n < cap;) {
-         if (now - p->idle_since[k] < POOL_IDLE_MS) {
+         if (!all && now - p->idle_since[k] < NET_POOL_IDLE_MS) {
             k++;
             continue;
          }
@@ -5566,8 +5797,12 @@ static bool pool_acquire(http *h, net_conn **reused, net_error *err) {
    net_conn *expired[8];
    size_t n_expired;
    bool ok = false;
+   // Waiting for a slot counts as connecting: without a total timeout, a
+   // request queued behind NET_MAX_PER_HOST long ones (streams, say) would
+   // otherwise wait for as long as they last.
+   int64_t give_up = capped(h, net_now_ms() + h->connect_timeout_ms);
    net_slock_lock(&pool.lock);
-   n_expired = pool_expire(expired, 8);
+   n_expired = pool_expire(expired, 8, false);
    for (;;) {
       if (is_aborted(h)) {
          net_error_set(err, NET_ERR_CANCELLED, "cancelled");
@@ -5594,7 +5829,15 @@ static bool pool_acquire(http *h, net_conn **reused, net_error *err) {
          total_timeout(h, err);
          break;
       }
-      net_scond_wait(&pool.cond, &pool.lock, h->end);
+      if (net_now_ms() >= give_up) {
+         net_error_set(err, NET_ERR_TIMEOUT,
+                       "no free connection to %s:%d within %d ms (%d "
+                       "requests to it already running)",
+                       h->url.host, h->url.port, h->connect_timeout_ms,
+                       NET_MAX_PER_HOST);
+         break;
+      }
+      net_scond_wait(&pool.cond, &pool.lock, give_up);
    }
    net_slock_unlock(&pool.lock);
    free_conns(expired, n_expired);
@@ -5628,6 +5871,23 @@ static void pool_release(http *h, net_conn *keep) {
    net_scond_broadcast(&pool.cond);
    net_slock_unlock(&pool.lock);
    net_conn_free(keep);
+}
+
+void http_close_idle(void) {
+   for (;;) {
+      net_conn *idle[16];
+      net_slock_lock(&pool.lock);
+      size_t n = pool_expire(idle, 16, true);
+      if (pool.n == 0) { // nothing left: the table too, for leak checkers
+         NET_FREE(pool.hosts);
+         pool.hosts = NULL;
+         pool.cap = 0;
+      }
+      net_slock_unlock(&pool.lock);
+      free_conns(idle, n); // outside the lock: TLS may say goodbye
+      if (n < 16)
+         return;
+   }
 }
 
 // Wakes requests waiting for a slot, so a freed one notices.
@@ -5694,8 +5954,11 @@ static bool exchange(http *h, char *buf, size_t *len, size_t *used,
              *len >= HTTP_HEAD_MAX ? NET_ERR_TOO_LARGE : NET_ERR_PROTOCOL;
          return false;
       }
-      if (ok > 0 && hd->status >= 100 && hd->status < 200) {
+      if (ok > 0 && hd->status >= 100 && hd->status < 200 &&
+          hd->status != 101) {
          // An interim answer (100 Continue, 103 Early Hints): skip it.
+         // 101 Switching Protocols is final: the connection now speaks
+         // something else.
          memmove(buf, buf + *used, *len - *used);
          *len -= *used;
          continue;
@@ -5922,11 +6185,17 @@ static void request(http *h, net_error *err) {
    if (!decode(h, &b, buf + used, len - used, &extra, err))
       goto out;
    while (!b.done) {
-      long r = net_conn_read_some(c, buf, READ_SIZE, idle_deadline(h));
+      long r = net_conn_read_some(c, buf, NET_READ_SIZE, idle_deadline(h));
       if (r == NET_CONN_EOF) {
          if (b.kind != HTTP_BODY_CLOSE)
             net_error_set(err, NET_ERR_CLOSED,
                           "connection closed before the end of the body");
+         else if (net_conn_unclean_eof(c))
+            // The body ends at the close, and nothing proves this close
+            // was the server's: TLS was never ended.
+            net_error_set(err, NET_ERR_CLOSED,
+                          "connection closed without TLS close_notify: the "
+                          "body may be truncated");
          break;
       }
       if (r < 0) {
@@ -5937,6 +6206,7 @@ static void request(http *h, net_error *err) {
          break;
    }
    keep = b.done && !err->code && !extra && b.kind != HTTP_BODY_CLOSE &&
+          hd.status != 101 && // the connection left HTTP
           hd.version == 11 && !says_close(&hd);
 out:
    NET_FREE(buf);
@@ -6026,12 +6296,12 @@ http *http_start(const http_desc *desc, const http_request *req) {
    h->end = h->timeout_ms ? net_now_ms() + h->timeout_ms : -1;
    h->connect_timeout_ms = o.connect_timeout_ms > 0
                                ? o.connect_timeout_ms
-                               : DEFAULT_CONNECT_TIMEOUT_MS;
-   h->max_body = o.max_body_size ? o.max_body_size : DEFAULT_MAX_BODY_SIZE;
-   h->max_redirects = o.max_redirects == 0  ? DEFAULT_MAX_REDIRECTS
+                               : NET_DEFAULT_CONNECT_TIMEOUT_MS;
+   h->max_body = o.max_body_size ? o.max_body_size : NET_DEFAULT_MAX_BODY_SIZE;
+   h->max_redirects = o.max_redirects == 0  ? NET_DEFAULT_MAX_REDIRECTS
                       : o.max_redirects < 0 ? -1
                                             : o.max_redirects;
-   h->idle_timeout_ms = o.idle_timeout_ms == 0  ? DEFAULT_IDLE_TIMEOUT_MS
+   h->idle_timeout_ms = o.idle_timeout_ms == 0  ? NET_DEFAULT_IDLE_TIMEOUT_MS
                         : o.idle_timeout_ms < 0 ? 0
                                                 : o.idle_timeout_ms;
    net_mutex_init(&h->lock);
@@ -6106,7 +6376,7 @@ void http_free(http *h) {
 
 #include <emscripten.h>
 
-#define DEFAULT_MAX_BODY_SIZE ((size_t)64 << 20)
+#define NET_DEFAULT_MAX_BODY_SIZE ((size_t)64 << 20)
 
 struct http {
    int id; // the shim's fetch, 0 once finished
@@ -6372,7 +6642,7 @@ http *http_start(const http_desc *desc, const http_request *req) {
    h->on_data = o.on_data;
    h->on_done = o.on_done;
    h->user_data = o.user_data;
-   h->max_body = o.max_body_size ? o.max_body_size : DEFAULT_MAX_BODY_SIZE;
+   h->max_body = o.max_body_size ? o.max_body_size : NET_DEFAULT_MAX_BODY_SIZE;
    // fetch copies the body before returning.
    h->id = webc_fetch_start(h, req->url, m, headers, req->body,
                             req->body ? req->body_len : 0,
@@ -6392,20 +6662,24 @@ void http_free(http *h) {
    NET_FREE(h);
 }
 
+void http_close_idle(void) {
+   // The browser keeps its own connections.
+}
+
 #endif // __EMSCRIPTEN__
 
 // ==== event_source ===========================================================
 
 // The Server-Sent Events parser (event_source_* in the API).
 
-#define DEFAULT_MAX (1u << 20)
+#define NET_DEFAULT_MAX (1u << 20)
 
 void event_source_init(event_source_parser *p, const event_source_desc *desc) {
    event_source_desc o = desc ? *desc : (event_source_desc){0};
    memset(p, 0, sizeof(*p));
    p->on_event = o.on_event;
    p->user_data = o.user_data;
-   p->max = o.max ? o.max : DEFAULT_MAX;
+   p->max = o.max ? o.max : NET_DEFAULT_MAX;
    p->last_id = "";
    p->retry_ms = -1;
 }
@@ -6414,6 +6688,7 @@ void event_source_free(event_source_parser *p) {
    NET_FREE(p->line);
    NET_FREE(p->data);
    NET_FREE(p->id_buf);
+   NET_FREE(p->event);
    memset(p, 0, sizeof(*p));
 }
 
@@ -6442,7 +6717,7 @@ static bool line_done(event_source_parser *p) {
          p->data_len--; // the last data line's "\n"
          p->data[p->data_len] = '\0';
          event_source_event ev = {
-             .type = p->event[0] ? p->event : "message",
+             .type = p->event && p->event[0] ? p->event : "message",
              .id = p->last_id,
              .data = p->data,
              .len = p->data_len,
@@ -6451,7 +6726,8 @@ static bool line_done(event_source_parser *p) {
             p->on_event(p, &ev, p->user_data);
       }
       p->data_len = 0;
-      p->event[0] = '\0';
+      if (p->event)
+         p->event[0] = '\0';
       return true;
    }
    if (line[0] == ':')
@@ -6473,7 +6749,11 @@ static bool line_done(event_source_parser *p) {
       p->data_len += value_len;
       p->data[p->data_len++] = '\n';
    } else if (name_len == 5 && memcmp(line, "event", 5) == 0) {
-      snprintf(p->event, sizeof(p->event), "%.*s", (int)value_len, value);
+      // Whole, however long (a line is at most max already).
+      if (!event_source_reserve(&p->event, &p->event_cap, value_len + 1))
+         return false;
+      memcpy(p->event, value, value_len);
+      p->event[value_len] = '\0';
    } else if (name_len == 2 && memcmp(line, "id", 2) == 0) {
       // An id with a NUL in it is ignored (the spec's rule).
       if (!memchr(value, '\0', value_len)) {
@@ -6495,8 +6775,36 @@ static bool line_done(event_source_parser *p) {
    return true;
 }
 
+// Appends n bytes of one line (no CR or LF) to p->line.
+static bool event_source_add(event_source_parser *p, const char *s, size_t n) {
+   if (p->line_len + n > p->max ||
+       !event_source_reserve(&p->line, &p->line_cap, p->line_len + n))
+      return false;
+   memcpy(p->line + p->line_len, s, n);
+   p->line_len += n;
+   return true;
+}
+
 bool event_source_feed(event_source_parser *p, const char *in, size_t len) {
-   for (size_t i = 0; i < len; i++) {
+   // A UTF-8 byte order mark at the very start of the stream is skipped
+   // (the spec's rule), also when it comes split across feeds.
+   static const char bom[3] = {'\xEF', '\xBB', '\xBF'};
+   size_t start = 0;
+   while (p->bom < 3 && start < len) {
+      if (in[start] == bom[p->bom]) {
+         p->bom++;
+         start++;
+      } else {
+         // Not a BOM after all: what matched so far is text.
+         size_t matched = p->bom;
+         p->bom = 4;
+         if (matched && !event_source_add(p, bom, matched))
+            return false;
+      }
+   }
+   if (p->bom == 3)
+      p->bom = 4;
+   for (size_t i = start; i < len; i++) {
       char c = in[i];
       if (p->after_cr) {
          p->after_cr = false;
@@ -6513,15 +6821,28 @@ bool event_source_feed(event_source_parser *p, const char *in, size_t len) {
       size_t end = i;
       while (end < len && in[end] != '\r' && in[end] != '\n')
          end++;
-      size_t n = end - i;
-      if (p->line_len + n > p->max ||
-          !event_source_reserve(&p->line, &p->line_cap, p->line_len + n))
+      if (!event_source_add(p, in + i, end - i))
          return false;
-      memcpy(p->line + p->line_len, in + i, n);
-      p->line_len += n;
       i = end - 1;
    }
    return true;
 }
+
+// The implementation's own constants: not for the code after it.
+#undef NET_CLOSE_TIMEOUT_MS
+#undef NET_CTX_CACHE_MAX
+#undef NET_DEFAULT_CONNECT_TIMEOUT_MS
+#undef NET_DEFAULT_IDLE_TIMEOUT_MS
+#undef NET_DEFAULT_MAX_BODY_SIZE
+#undef NET_DEFAULT_MAX_MESSAGE
+#undef NET_DEFAULT_MAX_REDIRECTS
+#undef NET_DEFAULT_PING_INTERVAL_MS
+#undef NET_DEFAULT_MAX
+#undef NET_POOL_IDLE_MS
+#undef NET_READ_SIZE
+#undef NET_RECEIVE_MAX
+#undef NET_SEND_LIMIT
+#undef NET_TLS_FLAGS
+#undef NET_WS_READS_PER_TURN
 
 #endif // WEBC_IMPLEMENTATION

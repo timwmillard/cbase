@@ -9,3 +9,6 @@
 /.claude
 
 tmp/
+
+/build-release
+/build-windows
