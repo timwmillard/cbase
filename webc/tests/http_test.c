@@ -84,6 +84,13 @@ static bool respond(int fd, int conn_id, const char *path, const char *headers,
                strlen(buf));
       SEND(fd, head);
       SEND(fd, buf);
+   } else if (strcmp(path, "/conn-extra") == 0) {
+      // More bytes than the Content-Length framed: the connection can't
+      // be trusted for the next response.
+      snprintf(buf, sizeof(buf),
+               "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n%02dEXTRA",
+               conn_id % 100);
+      SEND(fd, buf);
    } else if (strcmp(path, "/switch") == 0) {
       // A final 101: the connection then speaks another protocol.
       SEND(fd, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: other\r\n"
@@ -717,13 +724,31 @@ static void test_keep_alive(void) {
    result_free(&r);
    CHECK(first[0] && strcmp(first, second) == 0);
 
+   // A response with bytes after its body: the body is what was framed,
+   // and the connection isn't reused.
+   result_init(&r);
+   h = get_buffered("/conn-extra", &r, 0);
+   CHECK(wait_result(&r, false));
+   CHECK(r.error[0] == '\0' && r.body && strlen(r.body) == 2);
+   int extra_conn = r.body ? atoi(r.body) : -1;
+   http_free(h);
+   result_free(&r);
+   result_init(&r);
+   h = get_buffered("/conn", &r, 0);
+   CHECK(wait_result(&r, false));
+   CHECK(r.body && atoi(r.body) % 100 != extra_conn);
+   char third[16];
+   snprintf(third, sizeof(third), "%s", r.body ? r.body : "");
+   http_free(h);
+   result_free(&r);
+
    // http_close_idle lets the kept connection go: the next request opens
    // a new one.
    http_close_idle();
    result_init(&r);
    h = get_buffered("/conn", &r, 0);
    CHECK(wait_result(&r, false));
-   CHECK(r.body && strcmp(r.body, second) != 0);
+   CHECK(r.body && strcmp(r.body, third) != 0);
    http_free(h);
    result_free(&r);
 
