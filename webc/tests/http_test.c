@@ -319,6 +319,7 @@ typedef struct {
    bool done_body_null;
    bool buffered; // no on_data
    bool free_on_data;
+   int data_delay_ms;
    event_source_parser event_source;
    bool use_sse;
    char events[256];
@@ -380,6 +381,8 @@ static void on_data(http *h, const char *data, size_t len, void *user) {
    pthread_mutex_unlock(&r->lock);
    if (free_now)
       http_free(h); // from inside a callback
+   if (r->data_delay_ms)
+      sleep_ms(r->data_delay_ms);
 }
 
 static void on_done(http *h, const http_response *res, const net_error *err,
@@ -969,6 +972,15 @@ static void test_errors(void) {
    long ms = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000;
    CHECK(r.error_code == NET_ERR_TIMEOUT && strstr(r.error, "after 300 ms"));
    CHECK(r.body_len > 0 && ms >= 250 && ms < 1500);
+   http_free(h);
+   result_free(&r);
+
+   // A final body callback can run past the deadline without another read.
+   result_init(&r);
+   r.data_delay_ms = 400;
+   h = get("/length", &r, &(http_desc){.timeout_ms = 300});
+   CHECK(wait_result(&r, false));
+   CHECK(r.body_len > 0 && r.error_code == NET_ERR_TIMEOUT);
    http_free(h);
    result_free(&r);
 

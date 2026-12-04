@@ -3453,6 +3453,10 @@ static bool net_conn_write_all(net_conn *c, const void *buf, size_t n,
                                int64_t deadline) {
    const char *p = buf;
    while (n) {
+      if (deadline >= 0 && net_now_ms() >= deadline) {
+         NET_CONN_FAIL(c, NET_ERR_TIMEOUT, "timed out");
+         return false;
+      }
       long r = net_conn_write(c, p, n);
       if (r == NET_CONN_ERR)
          return false;
@@ -3470,6 +3474,10 @@ static bool net_conn_write_all(net_conn *c, const void *buf, size_t n,
 static long net_conn_read_some(net_conn *c, void *buf, size_t n,
                                int64_t deadline) {
    for (;;) {
+      if (deadline >= 0 && net_now_ms() >= deadline) {
+         NET_CONN_FAIL(c, NET_ERR_TIMEOUT, "timed out");
+         return NET_CONN_ERR;
+      }
       long r = net_conn_read(c, buf, n);
       if (r != NET_CONN_AGAIN)
          return r;
@@ -5676,6 +5684,10 @@ static bool decode(http *h, http_body *b, const char *buf, size_t len,
       }
       if (!deliver(h, data, data_len, err))
          return false;
+      if (past_end(h)) {
+         total_timeout(h, err);
+         return false;
+      }
       buf += used;
       len -= (size_t)used;
    }
@@ -6175,6 +6187,10 @@ static void request(http *h, net_error *err) {
    if (!keep_head(h, buf, used, &hd, err))
       goto out;
    emit_response(h);
+   if (past_end(h)) {
+      total_timeout(h, err);
+      goto out;
+   }
    if (!h->on_data && hd.body == HTTP_BODY_LENGTH && hd.length > h->max_body) {
       too_large(h, err);
       goto out;
