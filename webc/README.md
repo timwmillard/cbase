@@ -72,7 +72,7 @@ Apple systems too.
 
 Link `webc.h` with:
 
-- Apple: `-framework Network -framework Security`
+- Apple: `-framework Network -framework Security -framework CoreFoundation`
 - Windows: `ws2_32 secur32 crypt32 bcrypt`
 - Elsewhere: `-ldl -lpthread`
 - Emscripten: `-lwebsocket.js`
