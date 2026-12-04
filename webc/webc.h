@@ -4160,6 +4160,8 @@ static bool grow(uint8_t **buf, size_t *cap, size_t need) {
 
 static bool websocket_reader_feed(websocket_reader *r, const void *data,
                                   size_t len) {
+   if (!len)
+      return true; // nothing to add (and r->in may still be NULL)
    if (r->in_pos) {
       memmove(r->in, r->in + r->in_pos, r->in_len - r->in_pos);
       r->in_len -= r->in_pos;
