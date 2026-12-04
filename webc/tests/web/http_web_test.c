@@ -2,6 +2,19 @@
  * headers, POST, redirects, errors, the body limit and http_free mid-stream.
  * Run by run.sh with the port of server.mjs and a closed port. */
 
+#include <stdlib.h>
+
+static unsigned free_calls;
+
+static void count_free(void *ptr) {
+   if (ptr)
+      free_calls++;
+   free(ptr);
+}
+
+#define NET_MALLOC malloc
+#define NET_REALLOC realloc
+#define NET_FREE count_free
 #define WEBC_IMPLEMENTATION
 #include "webc.h"
 
@@ -65,7 +78,9 @@ static void on_done(http *h, const http_response *res, const net_error *err,
                     void *ud) {
    (void)ud;
    check_done(h, res, err);
+   unsigned before = free_calls;
    http_free(h);
+   CHECK(free_calls == before); // the callback still owns its arguments
    next();
 }
 

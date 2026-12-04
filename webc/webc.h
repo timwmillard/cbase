@@ -204,8 +204,9 @@ typedef struct {
 http *http_start(const http_desc *desc, const http_request *req);
 
 // Any thread, any time, including from a callback. Cancels the request if it
-// is still running. Once it returns no callback is running and none will
-// start.
+// is still running. No callback starts after it returns. A call from outside
+// a callback waits for any active callback to finish. A callback that calls
+// http_free can still use its arguments until it returns.
 void http_free(http *h);
 
 // Closes the connections kept open for reuse (keep-alive) to every host.
@@ -6396,6 +6397,7 @@ void http_free(http *h) {
 
 struct http {
    int id; // the shim's fetch, 0 once finished
+   bool in_callback, freed;
    void (*on_response)(http *h, const http_response *res, void *user_data);
    void (*on_data)(http *h, const char *data, size_t len, void *user_data);
    void (*on_done)(http *h, const http_response *res, const net_error *err,
@@ -6410,6 +6412,18 @@ struct http {
    bool failed; // buffered body too large or out of memory
    net_error err;
 };
+
+static void http_destroy(http *h) {
+   NET_FREE(h->head);
+   NET_FREE(h->body);
+   NET_FREE(h);
+}
+
+static void http_callback_finished(http *h) {
+   h->in_callback = false;
+   if (h->freed)
+      http_destroy(h);
+}
 
 /* Called by the shim; all on the main thread. Exported (KEEPALIVE) so the
  * JavaScript can reach them, and named for the API's namespace. */
@@ -6445,8 +6459,11 @@ void http_emscripten_response(http *h, int status, const char *reason,
        .headers_len = hl - 1,
    };
    h->have_res = true;
-   if (h->on_response)
+   if (h->on_response) {
+      h->in_callback = true;
       h->on_response(h, &h->res, h->user_data);
+      http_callback_finished(h);
+   }
 }
 
 // Returns 0 to stop the stream (the buffered body failed).
@@ -6454,7 +6471,9 @@ int http_emscripten_data(http *h, const char *data, size_t len) {
    if (h->failed)
       return false;
    if (h->on_data) {
+      h->in_callback = true;
       h->on_data(h, data, len, h->user_data);
+      http_callback_finished(h);
       return true;
    }
    if (len > h->max_body - h->body_len) {
@@ -6496,8 +6515,11 @@ void http_emscripten_done(http *h, int code, const char *message) {
       if (h->body)
          h->body[h->body_len] = '\0';
    }
-   if (h->on_done)
+   if (h->on_done) {
+      h->in_callback = true;
       h->on_done(h, h->have_res ? &h->res : NULL, err, h->user_data);
+      http_callback_finished(h);
+   }
 }
 
 /* The shim */
@@ -6563,6 +6585,8 @@ EM_JS(int, webc_fetch_start,
                 _free(a);
                 _free(b);
                 _free(c);
+                if (!alive())
+                   return;
                 const reader = res.body ? res.body.getReader() : null;
                 while (reader) {
                    let r;
@@ -6671,11 +6695,14 @@ http *http_start(const http_desc *desc, const http_request *req) {
 void http_free(http *h) {
    if (!h)
       return;
-   if (h->id)
+   if (h->id) {
       webc_fetch_abort(h->id);
-   NET_FREE(h->head);
-   NET_FREE(h->body);
-   NET_FREE(h);
+      h->id = 0;
+   }
+   if (h->in_callback)
+      h->freed = true;
+   else
+      http_destroy(h);
 }
 
 void http_close_idle(void) {
