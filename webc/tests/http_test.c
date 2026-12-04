@@ -765,6 +765,15 @@ static void test_host_limit(void) {
    CHECK(r.error_code == NET_ERR_TIMEOUT && r.done_status == -1);
    http_free(h);
    result_free(&r);
+   // Without a total timeout, the connect timeout bounds the wait.
+   result_init(&r);
+   r.buffered = true;
+   h = get("/length", &r, &(http_desc){.connect_timeout_ms = 50});
+   CHECK(wait_result(&r, false));
+   CHECK(r.error_code == NET_ERR_TIMEOUT && r.done_status == -1);
+   CHECK(strstr(r.error, "no free connection") != NULL);
+   http_free(h);
+   result_free(&r);
    result_init(&r);
    h = get_buffered("/length", &r, 0);
    http_free(h); // while it waits for a slot
