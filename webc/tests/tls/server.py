@@ -1,5 +1,6 @@
 # HTTPS server for tls_test: run.sh passes the certificate and key. Prints
-# its port; answers every GET with 200 "secure".
+# its port; answers every GET with 200 "secure" (and closes the
+# connection for /close).
 import http.server, ssl, sys
 
 class H(http.server.BaseHTTPRequestHandler):
@@ -22,6 +23,9 @@ class H(http.server.BaseHTTPRequestHandler):
         body = b'secure'
         self.send_response(200)
         self.send_header('Content-Length', str(len(body)))
+        if self.path == '/close':  # a new connection for every request
+            self.send_header('Connection', 'close')
+            self.close_connection = True
         self.end_headers()
         self.wfile.write(body)
     def log_message(self, *a):

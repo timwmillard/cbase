@@ -1,5 +1,14 @@
 // webc.h with NET_MALLOC / NET_REALLOC / NET_FREE: every allocation the
 // library makes goes through them, and is given back.
+
+// The allocator below needs <stdlib.h> before webc.h, so set the feature
+// macro webc.h would set itself (glibc hides POSIX names under -std=c11).
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE // and keep Apple's own names
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 

@@ -1,0 +1,98 @@
+# Builds the app and attaches it to a GitHub release.
+#
+#   git tag v0.1.0 && git push origin v0.1.0
+#
+# Each platform job builds and packages, and hands its file on as a release-*
+# artifact. Only when they all succeed does publish create the release and
+# upload them, so a release never has some platforms missing.
+#
+# The file names carry no version, so releases/latest/download/<file> always
+# points at the newest build:
+#   <Name>-macOS.dmg  <Name>-Windows.zip  <Name>-Linux.tar.gz
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to (re)build and upload, e.g. v0.1.0"
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  # Universal (Apple Silicon + Intel), ad-hoc signed.
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - run: make macos VERSION="${TAG#v}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: build-release/*-macOS.dmg
+
+  # Cross-compiled with MinGW-w64: a single static .exe.
+  windows:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+      - run: make windows VERSION="${TAG#v}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: build-windows/*-Windows.zip
+
+  # Built on Ubuntu 22.04 so the binary runs on its glibc (2.35) and newer.
+  linux:
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - run: apt-get update && apt-get install -y --no-install-recommends build-essential cmake git ca-certificates libx11-dev
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - run: make linux VERSION="${TAG#v}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: build-release/*-Linux.tar.gz
+
+  # Creates the release with every platform's file, or replaces the files of
+  # an existing one (a workflow_dispatch re-run).
+  publish:
+    needs: [macos, windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+      - run: ls -l dist
+      - run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" --clobber dist/*
+          else
+            gh release create "$TAG" --verify-tag --title "${{ github.event.repository.name }} $TAG" \
+              --generate-notes dist/*
+          fi

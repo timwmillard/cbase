@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <math.h>
 #include <string.h> /* system string.h (strlen/strncmp/strcmp) */
 
 #define BASE_IMPLEMENTATION
@@ -655,6 +656,114 @@ void test_string_cut(void) {
    PASS(test_name);
 }
 
+void test_string_to_i64(void) {
+   const char *test_name = "string_to_i64";
+   i64 n = 0;
+   ASSERT(string_to_i64(S("0"), &n) && n == 0, "zero");
+   ASSERT(string_to_i64(S("12345"), &n) && n == 12345, "positive");
+   ASSERT(string_to_i64(S("+42"), &n) && n == 42, "plus sign");
+   ASSERT(string_to_i64(S("-42"), &n) && n == -42, "minus sign");
+   ASSERT(string_to_i64(S("007"), &n) && n == 7, "leading zeros");
+   ASSERT(string_to_i64(S("9223372036854775807"), &n) && n == INT64_MAX,
+          "INT64_MAX");
+   ASSERT(string_to_i64(S("-9223372036854775808"), &n) && n == INT64_MIN,
+          "INT64_MIN");
+   ASSERT(string_to_i64(S("99999999999"), &n) && n == 99999999999LL,
+          "wider than 32 bits");
+
+   n = 123;
+   ASSERT(!string_to_i64(S("9223372036854775808"), &n), "overflow +");
+   ASSERT(!string_to_i64(S("-9223372036854775809"), &n), "overflow -");
+   ASSERT(!string_to_i64(S("99999999999999999999"), &n), "overflow big");
+   ASSERT(!string_to_i64(S(""), &n), "empty");
+   ASSERT(!string_to_i64((string){0}, &n), "zero string");
+   ASSERT(!string_to_i64(S("-"), &n), "lone minus");
+   ASSERT(!string_to_i64(S("+"), &n), "lone plus");
+   ASSERT(!string_to_i64(S("12a"), &n), "trailing junk");
+   ASSERT(!string_to_i64(S(" 12"), &n), "leading space");
+   ASSERT(!string_to_i64(S("12\r"), &n), "trailing CR");
+   ASSERT(!string_to_i64(S("--1"), &n), "double sign");
+   ASSERT(!string_to_i64(S("1.5"), &n), "decimal point");
+   ASSERT(n == 123, "out untouched on failure");
+
+   // Parses a slice in place: not NUL-terminated after the digits.
+   string line = string_slice(S("15,27"), 0, 2);
+   ASSERT(string_to_i64(line, &n) && n == 15, "slice of larger buffer");
+   ASSERT(string_to_i64(string_trim(S("  -8\r\n")), &n) && n == -8,
+          "after string_trim");
+   PASS(test_name);
+}
+
+void test_string_to_u64(void) {
+   const char *test_name = "string_to_u64";
+   u64 n = 0;
+   ASSERT(string_to_u64(S("0"), &n) && n == 0, "zero");
+   ASSERT(string_to_u64(S("+42"), &n) && n == 42, "plus sign");
+   ASSERT(string_to_u64(S("18446744073709551615"), &n) && n == UINT64_MAX,
+          "UINT64_MAX");
+   ASSERT(string_to_u64(S("9223372036854775808"), &n) &&
+              n == (u64)INT64_MAX + 1,
+          "past INT64_MAX");
+
+   n = 123;
+   ASSERT(!string_to_u64(S("18446744073709551616"), &n), "overflow");
+   ASSERT(!string_to_u64(S("-1"), &n), "minus sign");
+   ASSERT(!string_to_u64(S("-0"), &n), "minus zero");
+   ASSERT(!string_to_u64(S(""), &n), "empty");
+   ASSERT(!string_to_u64((string){0}, &n), "zero string");
+   ASSERT(!string_to_u64(S("+"), &n), "lone plus");
+   ASSERT(!string_to_u64(S("7 "), &n), "trailing space");
+   ASSERT(n == 123, "out untouched on failure");
+
+   ASSERT(string_to_u64(string_slice(S("31|9"), 0, 2), &n) && n == 31,
+          "slice of larger buffer");
+   PASS(test_name);
+}
+
+void test_string_to_f64(void) {
+   const char *test_name = "string_to_f64";
+   f64 x = 0;
+   ASSERT(string_to_f64(S("0"), &x) && x == 0.0, "zero");
+   ASSERT(string_to_f64(S("1.5"), &x) && x == 1.5, "decimal");
+   ASSERT(string_to_f64(S("-2.25"), &x) && x == -2.25, "negative");
+   ASSERT(string_to_f64(S("+3"), &x) && x == 3.0, "plus sign");
+   ASSERT(string_to_f64(S(".5"), &x) && x == 0.5, "no leading digit");
+   ASSERT(string_to_f64(S("5."), &x) && x == 5.0, "no trailing digit");
+   ASSERT(string_to_f64(S("1e3"), &x) && x == 1000.0, "exponent");
+   ASSERT(string_to_f64(S("-2.5E-2"), &x) && x == -0.025, "neg exponent");
+   ASSERT(string_to_f64(S("0x1p3"), &x) && x == 8.0, "hex float");
+   ASSERT(string_to_f64(S("inf"), &x) && isinf(x) && x > 0, "inf");
+   ASSERT(string_to_f64(S("-Infinity"), &x) && isinf(x) && x < 0, "-inf");
+   ASSERT(string_to_f64(S("nan"), &x) && isnan(x), "nan");
+   ASSERT(string_to_f64(S("1e-400"), &x) && x == 0.0, "underflow -> 0");
+   ASSERT(string_to_f64(S("0.1"), &x) && x == 0.1, "correctly rounded");
+
+   x = 123.0;
+   ASSERT(!string_to_f64(S("1e400"), &x), "overflow");
+   ASSERT(!string_to_f64(S("-1e400"), &x), "negative overflow");
+   ASSERT(!string_to_f64(S(""), &x), "empty");
+   ASSERT(!string_to_f64((string){0}, &x), "zero string");
+   ASSERT(!string_to_f64(S("."), &x), "lone dot");
+   ASSERT(!string_to_f64(S("-"), &x), "lone minus");
+   ASSERT(!string_to_f64(S("1.5x"), &x), "trailing junk");
+   ASSERT(!string_to_f64(S(" 1.5"), &x), "leading space");
+   ASSERT(!string_to_f64(S("1.5 "), &x), "trailing space");
+   ASSERT(!string_to_f64(S("1,5"), &x), "comma");
+   ASSERT(!string_to_f64(S("1e"), &x), "dangling exponent");
+   char big[200];
+   memset(big, '1', sizeof big);
+   ASSERT(!string_to_f64(string_view_bytes(big, sizeof big), &x),
+          "too long for stack buffer");
+   ASSERT(x == 123.0, "out untouched on failure");
+
+   // Parses a slice in place: must not read the bytes after it.
+   ASSERT(string_to_f64(string_slice(S("2.5e1xyz"), 0, 3), &x) && x == 2.5,
+          "slice stops before exponent");
+   ASSERT(string_to_f64(string_trim(S(" -0.75\r\n")), &x) && x == -0.75,
+          "after string_trim");
+   PASS(test_name);
+}
+
 void test_string_split_next(void) {
    const char *test_name = "string_split_next / each_split";
    const char *want[] = {"a", "bb", "", "c", ""};
@@ -1245,6 +1354,9 @@ int main(void) {
    test_string_join();
    test_string_join_list();
    test_string_cut();
+   test_string_to_i64();
+   test_string_to_u64();
+   test_string_to_f64();
    test_string_split_next();
    test_string_cmp();
    test_string_search_more();

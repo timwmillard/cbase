@@ -154,7 +154,9 @@ typedef struct {
 
 // How to send it; one desc can serve many requests.
 typedef struct {
-   int connect_timeout_ms; // 0 = default (10 s)
+   // 0 = default (10 s). Also bounds the wait for a free connection when
+   // NET_MAX_PER_HOST requests to the host are already running.
+   int connect_timeout_ms;
    int idle_timeout_ms;    // 0 = default (120 s), -1 = none
    int timeout_ms;         // the whole request, redirects included; 0 = none
    size_t max_body_size;   // buffered mode: 0 = default (64 MiB)
@@ -1061,6 +1063,21 @@ enum { NET_READ = 1, NET_WRITE = 2, NET_WAKE = 4 };
 
 static net_conn *net_conn_new(void);
 
+// (Network.framework picks and races addresses itself.)
+#if !defined(__APPLE__) || defined(NET_BACKEND_UNIX)
+// The deadline for one of the addresses a host name resolved to, with
+// left_addrs (>= 1) still to try, this one included: an even share of the
+// time left before deadline. -1 (none) stays -1; 0 once deadline has passed.
+static int64_t addr_deadline(int64_t deadline, size_t left_addrs) {
+   if (deadline < 0)
+      return -1;
+   int64_t now = net_now_ms();
+   if (deadline <= now)
+      return 0;
+   return now + (deadline - now) / (int64_t)left_addrs;
+}
+#endif
+
 // Resolves host and connects, then does the TLS handshake and verifies the
 // certificate against host when tls is set, with opts (may be NULL; must
 // outlive the connection). False with net_conn_error set.
@@ -1504,7 +1521,11 @@ static long net_conn_read(net_conn *c, void *buf, size_t n) {
    } else {
       r = NET_CONN_AGAIN;
    }
-   bool receive = claim_receive(c);
+   // Receive more only once what is buffered is nearly used up: the reader
+   // takes 16 KiB at a time, a receive brings up to 64 KiB, and receiving
+   // on every read let a fast peer fill memory faster than a slow consumer
+   // (on_data, on_message) drained it. TCP's window does the rest.
+   bool receive = c->in_len - c->in_pos < RECEIVE_MAX && claim_receive(c);
    pthread_mutex_unlock(&c->lock);
    if (receive)
       issue_receive(c);
@@ -1636,6 +1657,12 @@ static void net_conn_free(net_conn *c) {
 #include <windows.h>
 #include <wincrypt.h>
 #define SECURITY_WIN32
+// SCH_CREDENTIALS (for TLS 1.3) is only declared with this, and needs
+// UNICODE_STRING from <subauth.h>.
+#ifndef SCHANNEL_USE_BLACKLISTS
+#define SCHANNEL_USE_BLACKLISTS
+#endif
+#include <subauth.h>
 #include <schannel.h>
 #include <security.h>
 
@@ -2118,17 +2145,33 @@ static bool tls_start(net_conn *c, const char *host, const net_tls *opts,
    c->tls = true;
    bool skip = opts && opts->insecure_skip_verify;
    bool own_ca = !skip && opts && opts->ca_pem;
-   SCHANNEL_CRED cred = {0};
-   cred.dwVersion = SCHANNEL_CRED_VERSION;
    // Protocol versions follow the system's policy; validation is automatic,
    // against the Windows certificate store and the host name, unless
    // net_tls asks for something else (then it is ours, or none).
-   cred.dwFlags = SCH_USE_STRONG_CRYPTO | SCH_CRED_NO_DEFAULT_CREDS |
-                  (skip || own_ca ? SCH_CRED_MANUAL_CRED_VALIDATION
-                                  : SCH_CRED_AUTO_CRED_VALIDATION);
-   SECURITY_STATUS st = AcquireCredentialsHandleA(
-       NULL, (SEC_CHAR *)UNISP_NAME_A, SECPKG_CRED_OUTBOUND, NULL, &cred, NULL,
-       NULL, &c->cred, NULL);
+   DWORD flags = SCH_USE_STRONG_CRYPTO | SCH_CRED_NO_DEFAULT_CREDS |
+                 (skip || own_ca ? SCH_CRED_MANUAL_CRED_VALIDATION
+                                 : SCH_CRED_AUTO_CRED_VALIDATION);
+   SECURITY_STATUS st = SEC_E_UNSUPPORTED_FUNCTION;
+#if defined(SCHANNEL_USE_BLACKLISTS) && defined(SCH_CREDENTIALS_VERSION)
+   // SCH_CREDENTIALS (Windows 10 1809 and later) is what lets SChannel
+   // negotiate TLS 1.3 where the system allows it (Windows 11, Server
+   // 2022); with the older SCHANNEL_CRED it stops at TLS 1.2.
+   SCH_CREDENTIALS cred13 = {0};
+   cred13.dwVersion = SCH_CREDENTIALS_VERSION;
+   cred13.dwFlags = flags;
+   st = AcquireCredentialsHandleA(NULL, (SEC_CHAR *)UNISP_NAME_A,
+                                  SECPKG_CRED_OUTBOUND, NULL, &cred13, NULL,
+                                  NULL, &c->cred, NULL);
+#endif
+   if (st != SEC_E_OK) {
+      // Older Windows (or SDK): the deprecated structure, TLS 1.2 at most.
+      SCHANNEL_CRED cred = {0};
+      cred.dwVersion = SCHANNEL_CRED_VERSION;
+      cred.dwFlags = flags;
+      st = AcquireCredentialsHandleA(NULL, (SEC_CHAR *)UNISP_NAME_A,
+                                     SECPKG_CRED_OUTBOUND, NULL, &cred, NULL,
+                                     NULL, &c->cred, NULL);
+   }
    if (st != SEC_E_OK) {
       tls_error(c, st);
       return false;
@@ -2458,9 +2501,21 @@ static bool dial_tcp(net_conn *c, const char *host, int port,
    if (!resolve(c, host, port_str, deadline, &list))
       return false;
 
+   // Each address gets an even share of the time left, so one that never
+   // answers (a broken IPv6 route, say) can't use up the whole connect
+   // timeout before the next is tried; the last gets all that remains.
+   size_t n_addrs = 0;
+   for (struct addrinfo *a = list; a; a = a->ai_next)
+      n_addrs++;
    DWORD last = 0;
    bool timed_out = false;
-   for (struct addrinfo *a = list; a; a = a->ai_next) {
+   size_t tried = 0;
+   for (struct addrinfo *a = list; a; a = a->ai_next, tried++) {
+      int64_t attempt = addr_deadline(deadline, n_addrs - tried);
+      if (attempt == 0) {
+         timed_out = true; // the whole deadline has passed
+         break;
+      }
       SOCKET s = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
       if (s == INVALID_SOCKET) {
          last = (DWORD)WSAGetLastError();
@@ -2479,7 +2534,7 @@ static bool dial_tcp(net_conn *c, const char *host, int port,
       if (WSAGetLastError() == WSAEWOULDBLOCK) {
          int r;
          do // a wake-up while dialing means nothing yet
-            r = select_socket(c, false, true, deadline);
+            r = select_socket(c, false, true, attempt);
          while (r == NET_WAKE);
          int so_error = 0, len = sizeof(so_error);
          if (r > 0 &&
@@ -2496,14 +2551,13 @@ static bool dial_tcp(net_conn *c, const char *host, int port,
             return false; // cancelled; select_socket set the error
          }
          timed_out = r == 0;
-         last = (DWORD)so_error;
+         last = timed_out ? (DWORD)WSAETIMEDOUT : (DWORD)so_error;
       } else {
+         timed_out = false;
          last = (DWORD)WSAGetLastError();
       }
       closesocket(s);
       c->sock = INVALID_SOCKET;
-      if (timed_out)
-         break;
    }
    freeaddrinfo(list);
    if (timed_out) {
@@ -2967,7 +3021,26 @@ static void dns_run(void *arg) {
    }
 #endif
    struct addrinfo *list = NULL;
-   int gai = getaddrinfo(j->host, j->port, &dns_hints, &list);
+   int gai;
+#ifdef NET_TEST_HOOKS
+   // Two addresses, for the tests: *.blackhole.test is 127.0.0.2, where
+   // the tests' silent listener drops connections, then 127.0.0.1.
+   if (n > 15 && strcmp(j->host + n - 15, ".blackhole.test") == 0) {
+      struct addrinfo *second = NULL;
+      gai = getaddrinfo("127.0.0.2", j->port, &dns_hints, &list);
+      if (gai == 0 &&
+          (gai = getaddrinfo("127.0.0.1", j->port, &dns_hints, &second)) == 0) {
+         struct addrinfo *last = list;
+         while (last->ai_next)
+            last = last->ai_next;
+         last->ai_next = second; // freeaddrinfo walks the whole chain
+      } else if (list) {
+         freeaddrinfo(list);
+         list = NULL;
+      }
+   } else
+#endif
+      gai = getaddrinfo(j->host, j->port, &dns_hints, &list);
    pthread_mutex_lock(&j->lock);
    j->list = list;
    j->gai = gai;
@@ -3060,9 +3133,21 @@ static bool dial_tcp(net_conn *c, const char *host, int port,
    if (!resolve(c, host, port_str, deadline, &list))
       return false;
 
+   // Each address gets an even share of the time left, so one that never
+   // answers (a broken IPv6 route, say) can't use up the whole connect
+   // timeout before the next is tried; the last gets all that remains.
+   size_t n_addrs = 0;
+   for (struct addrinfo *a = list; a; a = a->ai_next)
+      n_addrs++;
    int last_errno = 0;
    bool timed_out = false;
-   for (struct addrinfo *a = list; a; a = a->ai_next) {
+   size_t tried = 0;
+   for (struct addrinfo *a = list; a; a = a->ai_next, tried++) {
+      int64_t attempt = addr_deadline(deadline, n_addrs - tried);
+      if (attempt == 0) {
+         timed_out = true; // the whole deadline has passed
+         break;
+      }
       int fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
       if (fd < 0) {
          last_errno = errno;
@@ -3083,7 +3168,7 @@ static bool dial_tcp(net_conn *c, const char *host, int port,
       if (errno == EINPROGRESS) {
          int r;
          do // a wake-up while dialing means nothing yet
-            r = poll_socket(c, POLLOUT, deadline);
+            r = poll_socket(c, POLLOUT, attempt);
          while (r == NET_WAKE);
          int so_error = 0;
          socklen_t len = sizeof(so_error);
@@ -3100,14 +3185,13 @@ static bool dial_tcp(net_conn *c, const char *host, int port,
             return false; // cancelled; poll_socket set the error
          }
          timed_out = r == 0;
-         last_errno = so_error;
+         last_errno = timed_out ? ETIMEDOUT : so_error;
       } else {
+         timed_out = false;
          last_errno = errno;
       }
       close(fd);
       c->fd = -1;
-      if (timed_out)
-         break;
    }
    freeaddrinfo(list);
    if (timed_out)
@@ -3147,6 +3231,106 @@ static int add_ca_pem(SSL_CTX *ctx, const char *pem) {
    return n;
 }
 
+// A configured SSL_CTX: TLS 1.2 minimum, the system's certificates (plus
+// ca_pem's when verifying). NULL with c's error set.
+static SSL_CTX *new_ctx(net_conn *c, bool verify, const char *ca_pem) {
+   SSL_CTX *ctx = ssl.SSL_CTX_new(ssl.TLS_client_method());
+   if (!ctx) {
+      NET_CONN_FAIL(c, NET_ERR_TLS, "TLS: cannot create context");
+      return NULL;
+   }
+   if (ssl.SSL_CTX_set_min_proto_version)
+      ssl.SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
+   else
+      ssl.SSL_CTX_ctrl(ctx, SSL_CTRL_SET_MIN_PROTO_VERSION, TLS1_2_VERSION,
+                       NULL);
+   ssl.SSL_CTX_ctrl(ctx, SSL_CTRL_MODE,
+                    SSL_MODE_ENABLE_PARTIAL_WRITE |
+                        SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER,
+                    NULL);
+   ssl.SSL_CTX_set_verify(ctx, verify ? SSL_VERIFY_PEER : 0, NULL);
+   if (verify) {
+      ssl.SSL_CTX_set_default_verify_paths(ctx);
+      // For systems whose libssl was built with another default directory.
+      static const char *const bundles[] = {
+          "/etc/ssl/cert.pem",                      // BSDs, Alpine, macOS
+          "/etc/ssl/certs/ca-certificates.crt",     // Debian, Ubuntu, Arch
+          "/etc/pki/tls/certs/ca-bundle.crt",       // Fedora, RHEL
+          "/etc/ssl/ca-bundle.pem",                 // openSUSE
+          "/usr/local/share/certs/ca-root-nss.crt", // FreeBSD ca_root_nss
+          NULL,
+      };
+      for (int i = 0; bundles[i]; i++) {
+         if (access(bundles[i], R_OK) == 0)
+            ssl.SSL_CTX_load_verify_locations(ctx, bundles[i], NULL);
+      }
+      if (ssl.ERR_clear_error)
+         ssl.ERR_clear_error();
+      if (ca_pem && add_ca_pem(ctx, ca_pem) == 0) {
+         ssl.SSL_CTX_free(ctx);
+         NET_CONN_FAIL(c, NET_ERR_CERT,
+                       "TLS: no certificate in ca_pem (or libssl can't read it)");
+         return NULL;
+      }
+   }
+   return ctx;
+}
+
+/* Building an SSL_CTX reads and parses the system's certificate bundles,
+ * tens of milliseconds, so contexts are made once per TLS configuration and
+ * shared (an SSL_CTX is safe to use from many threads once configured).
+ * They live until the process exits. Past NET_CTX_CACHE_MAX configurations
+ * (distinct ca_pem strings), connections get a context of their own. */
+
+#define NET_CTX_CACHE_MAX 8
+
+static struct {
+   pthread_mutex_t lock;
+   size_t n;
+   struct {
+      bool verify;
+      char *ca_pem; // NULL: the system's certificates only
+      SSL_CTX *ctx;
+   } entries[NET_CTX_CACHE_MAX];
+} ctx_cache = {PTHREAD_MUTEX_INITIALIZER, 0, {{0}}};
+
+// The context for (verify, ca_pem). *owned: the caller must free it.
+static SSL_CTX *shared_ctx(net_conn *c, bool verify, const char *ca_pem,
+                           bool *owned) {
+   if (!verify)
+      ca_pem = NULL; // not used without verification
+   *owned = false;
+   pthread_mutex_lock(&ctx_cache.lock);
+   for (size_t i = 0; i < ctx_cache.n; i++) {
+      if (ctx_cache.entries[i].verify == verify &&
+          (ctx_cache.entries[i].ca_pem == NULL) == (ca_pem == NULL) &&
+          (!ca_pem || strcmp(ctx_cache.entries[i].ca_pem, ca_pem) == 0)) {
+         SSL_CTX *ctx = ctx_cache.entries[i].ctx;
+         pthread_mutex_unlock(&ctx_cache.lock);
+         return ctx;
+      }
+   }
+   // Built under the lock, so concurrent first connections share one.
+   SSL_CTX *ctx = new_ctx(c, verify, ca_pem);
+   char *key = NULL;
+   if (ctx && ca_pem) {
+      size_t n = strlen(ca_pem) + 1;
+      if ((key = NET_MALLOC(n)))
+         memcpy(key, ca_pem, n);
+   }
+   if (ctx && ctx_cache.n < NET_CTX_CACHE_MAX && (key || !ca_pem)) {
+      ctx_cache.entries[ctx_cache.n].verify = verify;
+      ctx_cache.entries[ctx_cache.n].ca_pem = key;
+      ctx_cache.entries[ctx_cache.n].ctx = ctx;
+      ctx_cache.n++;
+   } else {
+      NET_FREE(key);
+      *owned = ctx != NULL;
+   }
+   pthread_mutex_unlock(&ctx_cache.lock);
+   return ctx;
+}
+
 static bool tls_start(net_conn *c, const char *host, const net_tls *opts,
                       int64_t deadline) {
    bool verify = !(opts && opts->insecure_skip_verify);
@@ -3156,46 +3340,16 @@ static bool tls_start(net_conn *c, const char *host, const net_tls *opts,
       return false;
    }
 
-   c->ctx = ssl.SSL_CTX_new(ssl.TLS_client_method());
-   if (!c->ctx) {
-      NET_CONN_FAIL(c, NET_ERR_TLS, "TLS: cannot create context");
+   bool owned;
+   SSL_CTX *ctx = shared_ctx(c, verify, opts ? opts->ca_pem : NULL, &owned);
+   if (!ctx)
       return false;
-   }
-   if (ssl.SSL_CTX_set_min_proto_version)
-      ssl.SSL_CTX_set_min_proto_version(c->ctx, TLS1_2_VERSION);
-   else
-      ssl.SSL_CTX_ctrl(c->ctx, SSL_CTRL_SET_MIN_PROTO_VERSION, TLS1_2_VERSION,
-                       NULL);
-   ssl.SSL_CTX_ctrl(c->ctx, SSL_CTRL_MODE,
-                    SSL_MODE_ENABLE_PARTIAL_WRITE |
-                        SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER,
-                    NULL);
-   ssl.SSL_CTX_set_verify(c->ctx, verify ? SSL_VERIFY_PEER : 0, NULL);
-   ssl.SSL_CTX_set_default_verify_paths(c->ctx);
-   // For systems whose libssl was built with another default directory.
-   static const char *const bundles[] = {
-       "/etc/ssl/cert.pem",                      // BSDs, Alpine, macOS
-       "/etc/ssl/certs/ca-certificates.crt",     // Debian, Ubuntu, Arch
-       "/etc/pki/tls/certs/ca-bundle.crt",       // Fedora, RHEL
-       "/etc/ssl/ca-bundle.pem",                 // openSUSE
-       "/usr/local/share/certs/ca-root-nss.crt", // FreeBSD ca_root_nss
-       NULL,
-   };
-   for (int i = 0; bundles[i]; i++) {
-      if (access(bundles[i], R_OK) == 0)
-         ssl.SSL_CTX_load_verify_locations(c->ctx, bundles[i], NULL);
-   }
-   if (ssl.ERR_clear_error)
-      ssl.ERR_clear_error();
+   if (owned)
+      c->ctx = ctx; // freed with the connection
 
-   c->ssl = ssl.SSL_new(c->ctx);
+   c->ssl = ssl.SSL_new(ctx);
    if (!c->ssl || !ssl.SSL_set_fd(c->ssl, c->fd)) {
       NET_CONN_FAIL(c, NET_ERR_TLS, "TLS: cannot create connection");
-      return false;
-   }
-   if (verify && opts && opts->ca_pem && add_ca_pem(c->ctx, opts->ca_pem) == 0) {
-      NET_CONN_FAIL(c, NET_ERR_CERT,
-                    "TLS: no certificate in ca_pem (or libssl can't read it)");
       return false;
    }
 
@@ -4201,6 +4355,8 @@ static bool grow(uint8_t **buf, size_t *cap, size_t need) {
 
 static bool websocket_reader_feed(websocket_reader *r, const void *data,
                                   size_t len) {
+   if (!len)
+      return true; // nothing to add (and r->in may still be NULL)
    if (r->in_pos) {
       memmove(r->in, r->in + r->in_pos, r->in_len - r->in_pos);
       r->in_len -= r->in_pos;
@@ -4365,6 +4521,7 @@ static websocket_event websocket_reader_next(websocket_reader *r) {
 #define DEFAULT_PING_INTERVAL_MS   30000
 #define DEFAULT_MAX_MESSAGE        (16u << 20)
 #define CLOSE_TIMEOUT_MS           5000
+#define NET_WS_READS_PER_TURN          8 // of 16 KiB, between writes and timers
 
 struct websocket {
    void (*on_open)(websocket *w, const char *protocol, const http_response *res,
@@ -4681,8 +4838,10 @@ static void run_open(websocket *w, int *code, char *reason, net_error *err) {
          break;
       }
 
-      // Read whatever is there.
-      for (;;) {
+      // Read what is there, but at most NET_WS_READS_PER_TURN buffers before
+      // going round again: a peer that keeps the socket readable must not
+      // hold up our writes (pongs, sends, the close) or the timers.
+      for (int reads = 0; reads < NET_WS_READS_PER_TURN; reads++) {
          uint8_t buf[16384];
          long n = net_conn_read(w->conn, buf, sizeof(buf));
          if (n == NET_CONN_AGAIN)
@@ -5555,6 +5714,10 @@ static bool pool_acquire(http *h, net_conn **reused, net_error *err) {
    net_conn *expired[8];
    size_t n_expired;
    bool ok = false;
+   // Waiting for a slot counts as connecting: without a total timeout, a
+   // request queued behind NET_MAX_PER_HOST long ones (streams, say) would
+   // otherwise wait for as long as they last.
+   int64_t give_up = capped(h, net_now_ms() + h->connect_timeout_ms);
    net_slock_lock(&pool.lock);
    n_expired = pool_expire(expired, 8);
    for (;;) {
@@ -5583,7 +5746,15 @@ static bool pool_acquire(http *h, net_conn **reused, net_error *err) {
          total_timeout(h, err);
          break;
       }
-      net_scond_wait(&pool.cond, &pool.lock, h->end);
+      if (net_now_ms() >= give_up) {
+         net_error_set(err, NET_ERR_TIMEOUT,
+                       "no free connection to %s:%d within %d ms (%d "
+                       "requests to it already running)",
+                       h->url.host, h->url.port, h->connect_timeout_ms,
+                       NET_MAX_PER_HOST);
+         break;
+      }
+      net_scond_wait(&pool.cond, &pool.lock, give_up);
    }
    net_slock_unlock(&pool.lock);
    free_conns(expired, n_expired);

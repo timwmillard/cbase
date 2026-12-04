@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static int failures;
 
@@ -74,7 +75,10 @@ static char *slurp(const char *path) {
    if (!f)
       return NULL;
    char *s = calloc(1, 1 << 16);
-   fread(s, 1, (1 << 16) - 1, f);
+   if (s && fread(s, 1, (1 << 16) - 1, f) == 0) {
+      free(s);
+      s = NULL;
+   }
    fclose(f);
    return s;
 }
@@ -123,6 +127,32 @@ int main(int argc, char **argv) {
    CHECK(r.code == NET_ERR_CLOSED && strstr(r.error, "truncated") != NULL);
    if (r.code != NET_ERR_CLOSED)
       fprintf(stderr, "  until-close: %d %s\n", r.code, r.error);
+
+   // Contexts are shared per configuration: the ones that trust ca must not
+   // leak into the default one, or the other way round.
+   r = get_path((net_tls){0}, "/close");
+   CHECK(r.code == NET_ERR_CERT);
+   char *ca_copy = strdup(ca); // the same certificates, another string
+   r = get_path((net_tls){.ca_pem = ca_copy}, "/close");
+   CHECK(r.code == NET_OK);
+   r = get_path((net_tls){.ca_pem = other}, "/close");
+   CHECK(r.code == NET_ERR_CERT);
+   free(ca_copy);
+
+   // A new TLS connection each time (the server closes them). Not checked,
+   // since timing varies, but printed: building a context per connection
+   // used to cost tens of milliseconds here.
+   struct timespec t0, t1;
+   clock_gettime(CLOCK_MONOTONIC, &t0);
+   enum { N = 20 };
+   for (int i = 0; i < N; i++) {
+      r = get_path((net_tls){.ca_pem = ca}, "/close");
+      CHECK(r.code == NET_OK);
+   }
+   clock_gettime(CLOCK_MONOTONIC, &t1);
+   double ms = (double)(t1.tv_sec - t0.tv_sec) * 1e3 +
+               (double)(t1.tv_nsec - t0.tv_nsec) / 1e6;
+   printf("tls_test: %d new connections, %.1f ms each\n", N, ms / N);
 
    free(ca);
    free(other);
