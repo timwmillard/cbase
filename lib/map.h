@@ -26,7 +26,7 @@
 // ---------------------------------------------------------------------------
 // Design, following the conventions already in base.h:
 //
-//  - Declared with MAP(V), like LIST(T). Keys are always `string`; values may
+//  - Declared with MAP(V). Keys are always `string`; values may
 //    be any type V. For integer keys see IMAP(V) below, a sibling with the
 //    same API and the same engine.
 //
@@ -94,7 +94,7 @@ typedef struct map_idx map_idx; // internal open-addressed index table
 #define MAP_INIT_CAP 8
 #endif
 
-// Initialize an empty map (use in a declaration, like list_init):
+// Initialize an empty map (use in a declaration):
 //     int_map m = map_init(&a);
 #define map_init(a) {.arena = (a)}
 

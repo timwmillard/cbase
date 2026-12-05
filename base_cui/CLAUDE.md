@@ -172,7 +172,7 @@ release/         macOS Info.plist and Linux .desktop templates for packaged buil
     null-terminated (`string_cstr`) at API boundaries that need it, which
     includes most CUI calls taking labels.
   - `ARRAY_SIZE`, `UNREACHABLE()`, `PRINTF_LIKE` for format-checked
-    varargs, `LIST(T)` for dynamic arrays.
+    varargs, `LIST(T, name)` for dynamic arrays.
 - Naming: `snake_case` for functions, variables, and types;
   `UPPER_CASE` for macros and constants. Prefix public functions with the
   module name (`string_trim`, `sb_append`).

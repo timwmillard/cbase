@@ -166,8 +166,7 @@ typedef struct {
    int depth;
 } json_parser_;
 
-typedef LIST(json) json_list_;
-typedef LIST(string) json_key_list_;
+LIST(json, json_items_)
 
 static void json_skip_space_(json_parser_ *ps) {
    while (ps->p < ps->end && (*ps->p == ' ' || *ps->p == '\t' ||
@@ -288,7 +287,7 @@ static bool json_parse_value_(json_parser_ *ps, json *out);
 
 static bool json_parse_array_(json_parser_ *ps, json *out) {
    ps->p++;
-   json_list_ items = list_init(ps->a);
+   json_items_ items = json_items__init(ps->a);
    json_skip_space_(ps);
    if (ps->p < ps->end && *ps->p == ']') {
       ps->p++;
@@ -297,7 +296,7 @@ static bool json_parse_array_(json_parser_ *ps, json *out) {
          json item;
          if (!json_parse_value_(ps, &item))
             return false;
-         list_append(&items, item);
+         json_items__push(&items, item);
          json_skip_space_(ps);
          if (ps->p < ps->end && *ps->p == ',') {
             ps->p++;
@@ -318,8 +317,8 @@ static bool json_parse_array_(json_parser_ *ps, json *out) {
 
 static bool json_parse_object_(json_parser_ *ps, json *out) {
    ps->p++;
-   json_list_ values = list_init(ps->a);
-   json_key_list_ keys = list_init(ps->a);
+   json_items_ values = json_items__init(ps->a);
+   string_list keys = string_list_init(ps->a);
    json_skip_space_(ps);
    if (ps->p < ps->end && *ps->p == '}') {
       ps->p++;
@@ -337,8 +336,8 @@ static bool json_parse_object_(json_parser_ *ps, json *out) {
          json value;
          if (!json_parse_value_(ps, &value))
             return false;
-         list_append(&keys, key);
-         list_append(&values, value);
+         string_list_push(&keys, key);
+         json_items__push(&values, value);
          json_skip_space_(ps);
          if (ps->p < ps->end && *ps->p == ',') {
             ps->p++;

@@ -280,18 +280,18 @@ void test_arena_new_array_zero(void) {
 /* list: growable dynamic array                                       */
 /* ================================================================== */
 
-typedef LIST(int) int_list;
+LIST(int, int_list)
 
 /* append grows from empty, preserves order, and tracks count */
-void test_list_append(void) {
-   const char *test_name = "list_append";
+void test_list_push(void) {
+   const char *test_name = "list_push";
    arena a = {0};
-   int_list xs = list_init(&a);
+   int_list xs = int_list_init(&a);
 
    ASSERT(xs.items == NULL && xs.len == 0 && xs.cap == 0, "list starts empty");
 
    for (int i = 0; i < 100; i++)
-      list_append(&xs, i * 10);
+      int_list_push(&xs, i * 10);
 
    ASSERT(xs.len == 100, "len reflects all appends");
    ASSERT(xs.cap >= 100, "cap grew to fit");
@@ -311,16 +311,16 @@ void test_list_append(void) {
 void test_list_growth(void) {
    const char *test_name = "list_growth";
    arena a = {0};
-   int_list xs = list_init(&a);
+   int_list xs = int_list_init(&a);
 
-   list_append(&xs, 1);
+   int_list_push(&xs, 1);
    ASSERT(xs.cap == LIST_INIT_CAP, "first append reserves LIST_INIT_CAP");
 
    while (xs.len < LIST_INIT_CAP)
-      list_append(&xs, (int)xs.len);
+      int_list_push(&xs, (int)xs.len);
    ASSERT(xs.cap == LIST_INIT_CAP, "no growth until full");
 
-   list_append(&xs, 999); /* trips the growth */
+   int_list_push(&xs, 999); /* trips the growth */
    ASSERT(xs.cap == LIST_INIT_CAP * 2, "cap doubles when full");
 
    arena_release(&a);
@@ -331,20 +331,20 @@ void test_list_growth(void) {
 void test_list_reserve(void) {
    const char *test_name = "list_reserve";
    arena a = {0};
-   int_list xs = list_init(&a);
+   int_list xs = int_list_init(&a);
 
-   list_reserve(&xs, 50);
+   int_list_reserve(&xs, 50);
    ASSERT(xs.cap >= 50, "reserve grows cap to fit");
    ASSERT(xs.len == 0, "reserve does not change len");
 
    usize cap_before = xs.cap;
    int *items_before = xs.items;
    for (int i = 0; i < 50; i++)
-      list_append(&xs, i);
+      int_list_push(&xs, i);
    ASSERT(xs.cap == cap_before, "no realloc within reserved cap");
    ASSERT(xs.items == items_before, "backing pointer stable when reserved");
 
-   list_reserve(&xs, 10); /* smaller than current: no-op */
+   int_list_reserve(&xs, 10); /* smaller than current: no-op */
    ASSERT(xs.cap == cap_before, "reserve below cap is a no-op");
 
    arena_release(&a);
@@ -356,22 +356,61 @@ void test_list_init(void) {
    const char *test_name = "list_init";
    arena a = {0};
 
-   int_list xs = list_init(&a);
+   int_list xs = int_list_init(&a);
    ASSERT(xs.items == NULL && xs.len == 0 && xs.cap == 0, "list_init is empty");
    ASSERT(xs.arena == &a, "list_init wires up the arena");
 
    /* pre-allocate with list_reserve, then fill without regrowth */
-   int_list ys = list_init(&a);
-   list_reserve(&ys, 32);
+   int_list ys = int_list_init(&a);
+   int_list_reserve(&ys, 32);
    ASSERT(ys.items != NULL, "reserve pre-allocates storage");
    ASSERT(ys.cap >= 32, "reserve gives capacity for 32 items");
    ASSERT(ys.len == 0, "reserve leaves the list empty");
 
    int *items_before = ys.items;
    for (int i = 0; i < 32; i++)
-      list_append(&ys, i);
+      int_list_push(&ys, i);
    ASSERT(ys.items == items_before, "no realloc within reserved cap");
    ASSERT(ys.len == 32, "all appends land in reserved storage");
+
+   arena_release(&a);
+   PASS(test_name);
+}
+
+/* push returns the new slot; pop / at / remove_swap / clear */
+void test_list_ops(void) {
+   const char *test_name = "list_ops";
+   arena a = {0};
+   int_list xs = int_list_init(&a);
+
+   int *slot = int_list_push(&xs, 0);
+   ASSERT(slot == &xs.items[0], "push returns the new slot");
+   *int_list_push(&xs, 0) = 7;
+   ASSERT(xs.items[1] == 7, "write through the pushed slot");
+
+   for (int i = 2; i < 5; i++)
+      int_list_push(&xs, i * 10); /* 0 7 20 30 40 */
+   ASSERT(*int_list_at(&xs, 3) == 30, "at reads an item");
+   *int_list_at(&xs, 3) = 33;
+   ASSERT(xs.items[3] == 33, "at returns a writable pointer");
+
+   ASSERT(int_list_pop(&xs) == 40, "pop returns the last item");
+   ASSERT(xs.len == 4, "pop shrinks len");
+
+   int_list_remove_swap(&xs, 0); /* 33 7 20 */
+   ASSERT(xs.len == 3 && xs.items[0] == 33, "remove_swap moves last into slot");
+   int_list_remove_swap(&xs, 2); /* removing the last item */
+   ASSERT(xs.len == 2 && xs.items[1] == 7, "remove_swap of the last item");
+
+   usize cap = xs.cap;
+   int_list_clear(&xs);
+   ASSERT(xs.len == 0 && xs.cap == cap, "clear keeps capacity");
+
+   /* the list argument is evaluated exactly once */
+   int_list ls[2] = {int_list_init(&a), int_list_init(&a)};
+   int k = 0;
+   int_list_push(&ls[k++], 1);
+   ASSERT(k == 1 && ls[0].len == 1 && ls[1].len == 0, "single evaluation");
 
    arena_release(&a);
    PASS(test_name);
@@ -627,10 +666,10 @@ void test_string_join(void) {
 void test_string_join_list(void) {
    const char *test_name = "string_join (list / n)";
    arena a = {0};
-   string_list xs = list_init(&a);
-   list_append(&xs, S("a"));
-   list_append(&xs, S(""));
-   list_append(&xs, S("c"));
+   string_list xs = string_list_init(&a);
+   string_list_push(&xs, S("a"));
+   string_list_push(&xs, S(""));
+   string_list_push(&xs, S("c"));
    ASSERT_STR(string_join(&a, xs, S("-")), "a--c");
    ASSERT_STR(string_join_n(&a, NULL, 0, S(",")), "");
    string one = string_join_n(&a, xs.items, 1, S(","));
@@ -1325,10 +1364,11 @@ int main(void) {
 
    printf(COLOR_BOLD "\nlist tests\n" COLOR_RESET "\n");
 
-   test_list_append();
+   test_list_push();
    test_list_growth();
    test_list_reserve();
    test_list_init();
+   test_list_ops();
 
    printf(COLOR_BOLD "\nstring tests\n" COLOR_RESET "\n");
 

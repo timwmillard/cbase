@@ -147,7 +147,7 @@ src/deps.c       implementations of single-header deps
     `STR_ARG(s)` for `%.*s`; build with `string_builder`. Only convert to
     null-terminated (`string_cstr`) at API boundaries that need it.
   - `ARRAY_SIZE`, `UNREACHABLE()`, `PRINTF_LIKE` for format-checked
-    varargs, `LIST(T)` for dynamic arrays.
+    varargs, `LIST(T, name)` for dynamic arrays.
 - Naming: `snake_case` for functions, variables, and types;
   `UPPER_CASE` for macros and constants. Prefix public functions with the
   module name (`string_trim`, `sb_append`).
