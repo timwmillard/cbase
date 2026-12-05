@@ -195,8 +195,7 @@ static inline void *list_grow(arena *a, void *items, usize *cap, usize need,
    }                                                                           \
    MAYBE_UNUSED static inline void name##_reserve(name *l, usize n) {          \
       if (n > l->cap)                                                          \
-         l->items = (T *)list_grow(l->arena, l->items, &l->cap, n,             \
-                                   sizeof(T));                                 \
+         l->items = (T *)list_grow(l->arena, l->items, &l->cap, n, sizeof(T)); \
    }                                                                           \
    MAYBE_UNUSED static inline T *name##_push(name *l, T item) {                \
       name##_reserve(l, l->len + 1);                                           \
@@ -215,7 +214,9 @@ static inline void *list_grow(arena *a, void *items, usize *cap, usize need,
       assert(i < l->len);                                                      \
       l->items[i] = l->items[--l->len];                                        \
    }                                                                           \
-   MAYBE_UNUSED static inline void name##_clear(name *l) { l->len = 0; }
+   MAYBE_UNUSED static inline void name##_clear(name *l) {                     \
+      l->len = 0;                                                              \
+   }
 
 // ---------------------------------------------------------------------------
 // string — immutable string slices over an arena allocator.
