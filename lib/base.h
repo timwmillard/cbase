@@ -171,8 +171,15 @@ void arena_temp_end(arena_temp t);
 // Untyped growth shared by every list: returns `items` reallocated in `a` to
 // hold at least `need` elements of `elem_size` bytes, updating *cap. Call the
 // typed name_reserve / name_push instead.
-void *list__grow(arena *a, void *items, usize *cap, usize need,
-                 usize elem_size);
+static inline void *list_grow(arena *a, void *items, usize *cap, usize need,
+                              usize elem_size) {
+   usize c = *cap ? *cap : LIST_INIT_CAP;
+   while (c < need)
+      c *= 2;
+   items = arena_realloc(a, items, *cap * elem_size, c * elem_size);
+   *cap = c;
+   return items;
+}
 
 #define LIST(T, name)                                                          \
    typedef struct {                                                            \
@@ -188,8 +195,8 @@ void *list__grow(arena *a, void *items, usize *cap, usize need,
    }                                                                           \
    MAYBE_UNUSED static inline void name##_reserve(name *l, usize n) {          \
       if (n > l->cap)                                                          \
-         l->items = (T *)list__grow(l->arena, l->items, &l->cap, n,            \
-                                    sizeof(T));                                \
+         l->items = (T *)list_grow(l->arena, l->items, &l->cap, n,             \
+                                   sizeof(T));                                 \
    }                                                                           \
    MAYBE_UNUSED static inline T *name##_push(name *l, T item) {                \
       name##_reserve(l, l->len + 1);                                           \
@@ -614,16 +621,6 @@ void *arena_realloc(arena *a, void *oldptr, usize oldsz, usize newsz) {
       newptr_char[i] = oldptr_char[i];
    }
    return newptr;
-}
-
-void *list__grow(arena *a, void *items, usize *cap, usize need,
-                 usize elem_size) {
-   usize c = *cap ? *cap : LIST_INIT_CAP;
-   while (c < need)
-      c *= 2;
-   items = arena_realloc(a, items, *cap * elem_size, c * elem_size);
-   *cap = c;
-   return items;
 }
 
 void arena_reset(arena *a) {
