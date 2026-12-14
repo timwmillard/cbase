@@ -20,7 +20,7 @@ static void on_decrement(Rid sender, const char *action, void *user_data) {
 }
 
 int main(int argc, char *argv[]) {
-   Rinit(R_BACKEND_METAL);
+   Rinit(R_BACKEND_DEFAULT);
 
    Raction_bind("counter.increment", on_increment, NULL);
    Raction_bind("counter.decrement", on_decrement, NULL);
