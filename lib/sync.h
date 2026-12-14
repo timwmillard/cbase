@@ -1,4 +1,5 @@
-/* sync.h — mutex, condition variable and counting semaphore.
+/* sync.h — threads and the tools to coordinate them: thread, mutex, rwlock,
+ * once, cond, sema and waitgroup.
  *
  * Single-header, same pattern as base.h, but standalone: it does not need
  * base.h. In exactly ONE translation unit, before any other #include:
@@ -11,10 +12,19 @@
  * unless you've already chosen a feature macro there. Link with -pthread
  * outside Windows.
  *
- * Every type here lives in place: initialise it with its _init function,
- * never copy it afterwards, and _destroy it when no thread uses it any more.
- * (Unlike arena or list, a zeroed struct is not a valid initial state: on
- * Apple, PTHREAD_MUTEX_INITIALIZER is not all zeros.)
+ * Every type except thread lives in place: initialise it, never copy it
+ * afterwards, and _destroy it when no thread uses it any more. A zeroed
+ * struct is not a valid initial state (on Apple, PTHREAD_MUTEX_INITIALIZER
+ * is not all zeros), so either call its _init function or, for a mutex,
+ * rwlock or once, use its static initialiser, which needs no _destroy:
+ *
+ *     static mutex table_lock = MUTEX_INIT;
+ *
+ * With strict -std=c11 on glibc, POSIX names such as pthread_rwlock_t are
+ * hidden unless a feature macro is set before the first system header.
+ * sync.h sets _POSIX_C_SOURCE itself in that mode, so include it before
+ * other headers (or define _POSIX_C_SOURCE 200809L yourself, or use
+ * -std=gnu11); otherwise it stops with an #error saying so.
  */
 
 // The implementation's feature macros, ahead of every system header.
@@ -24,8 +34,17 @@
 #define _DARWIN_C_SOURCE // pthread_cond_timedwait_relative_np
 #endif
 #elif !defined(_POSIX_C_SOURCE) && !defined(_GNU_SOURCE)
-#define _GNU_SOURCE // POSIX, plus sem_clockwait on glibc
+#define _GNU_SOURCE // POSIX, plus sem_clockwait and CPU_COUNT on glibc
 #endif
+#endif
+
+// Any file: strict ISO mode (-std=c11) shows no POSIX names at all, so
+// asking for POSIX there only adds names. (In the default gnu modes, setting
+// _POSIX_C_SOURCE would instead hide the BSD/GNU extras, so leave it alone.)
+#if !defined(_WIN32) && !defined(__APPLE__) && defined(__STRICT_ANSI__) &&   \
+   !defined(_POSIX_C_SOURCE) && !defined(_XOPEN_SOURCE) &&                    \
+   !defined(_GNU_SOURCE)
+#define _POSIX_C_SOURCE 200809L
 #endif
 
 // >>header
@@ -42,6 +61,56 @@
 #include <semaphore.h>
 #endif
 
+#if defined(__GLIBC__) && !defined(__USE_XOPEN2K)
+#error "sync.h: POSIX names are hidden. Include sync.h before other headers, \
+define _POSIX_C_SOURCE 200809L first, or compile with -std=gnu11."
+#endif
+
+// ---------------------------------------------------------------------------
+// thread
+// ---------------------------------------------------------------------------
+// A thread is a plain handle, fine to copy. Every thread created must be
+// joined or detached exactly once.
+//
+//   thread t;
+//   if (!thread_create(&t, work, &job))
+//      ...; // the OS refused (out of memory, process thread limit)
+//   thread_join(&t);
+//
+// fn returns nothing: pass results back through arg.
+
+typedef void (*thread_fn)(void *arg);
+
+typedef struct {
+#if defined(_WIN32)
+   void *h; // HANDLE
+#else
+   pthread_t h;
+#endif
+} thread;
+
+bool thread_create(thread *t, thread_fn fn, void *arg); // false on failure
+void thread_join(thread *t);   // wait for it to finish, then release it
+void thread_detach(thread *t); // let it run; it's released when it ends
+void thread_yield(void);       // give the CPU to another ready thread
+void thread_sleep_ms(uint32_t ms);
+
+// Logical CPUs this process may run on, at least 1. On Linux this respects
+// the affinity mask (taskset, cpusets), so it suits sizing a thread pool.
+uint32_t cpu_count(void);
+
+// Milliseconds on a clock that never jumps, unlike the wall clock. Only the
+// difference between two readings means anything.
+uint64_t now_ms(void);
+
+// The scope macros below share this: run `lock`, then the block, then
+// `unlock`. The inner one-pass loop is what makes `break` and `continue`
+// unlock: they end the inner loop, and the outer loop's increment unlocks.
+#define SYNC_SCOPE_(lock, unlock)                                              \
+   for (int sync_scope_once_ = ((lock), 1); sync_scope_once_;                  \
+        sync_scope_once_ = 0, (unlock))                                        \
+      for (int sync_scope_body_ = 1; sync_scope_body_; sync_scope_body_ = 0)
+
 // ---------------------------------------------------------------------------
 // mutex — non-recursive: locking a mutex the same thread already holds
 // deadlocks.
@@ -55,6 +124,14 @@ typedef struct {
 #endif
 } mutex;
 
+// Static initialiser: `static mutex m = MUTEX_INIT;` needs no mutex_init
+// and no mutex_destroy.
+#if defined(_WIN32)
+#define MUTEX_INIT {0} // SRWLOCK_INIT
+#else
+#define MUTEX_INIT {PTHREAD_MUTEX_INITIALIZER}
+#endif
+
 void mutex_init(mutex *m);
 void mutex_destroy(mutex *m);
 void mutex_lock(mutex *m);
@@ -67,13 +144,72 @@ void mutex_unlock(mutex *m);
 // block and unlock (so a `break` inside does not reach an enclosing loop);
 // `return`, `goto` or longjmp out of the block do NOT unlock, so unlock by
 // hand before those.
+#define mutex_scope(m) SYNC_SCOPE_(mutex_lock(m), mutex_unlock(m))
+
+// ---------------------------------------------------------------------------
+// rwlock — any number of readers, or one writer. Worth it over a mutex only
+// when reads far outnumber writes and take a while; for short critical
+// sections a mutex is as fast or faster. Not recursive, and a read lock
+// can't be upgraded to a write lock (unlock, then write_lock, then recheck).
+// ---------------------------------------------------------------------------
+
+typedef struct {
+#if defined(_WIN32)
+   void *h; // SRWLOCK, used in shared and exclusive modes
+#else
+   pthread_rwlock_t h;
+#endif
+} rwlock;
+
+#if defined(_WIN32)
+#define RWLOCK_INIT {0}
+#else
+#define RWLOCK_INIT {PTHREAD_RWLOCK_INITIALIZER}
+#endif
+
+void rwlock_init(rwlock *l);
+void rwlock_destroy(rwlock *l);
+void rwlock_read_lock(rwlock *l);
+bool rwlock_read_trylock(rwlock *l); // true if acquired, never blocks
+void rwlock_read_unlock(rwlock *l);
+void rwlock_write_lock(rwlock *l);
+bool rwlock_write_trylock(rwlock *l);
+void rwlock_write_unlock(rwlock *l);
+
+// As mutex_scope, holding l shared or exclusive for the block.
+#define rwlock_read_scope(l)                                                   \
+   SYNC_SCOPE_(rwlock_read_lock(l), rwlock_read_unlock(l))
+#define rwlock_write_scope(l)                                                  \
+   SYNC_SCOPE_(rwlock_write_lock(l), rwlock_write_unlock(l))
+
+// ---------------------------------------------------------------------------
+// once — run an initialisation exactly once, however many threads race to
+// it. Callers that arrive while it is running wait until it has finished,
+// so after once_call returns the work is done and visible to this thread.
 //
-// The inner one-pass loop is what makes `break` unlock: it ends the inner
-// loop, and the outer loop's increment then runs mutex_unlock.
-#define mutex_scope(m)                                                         \
-   for (int mutex_scope_once_ = (mutex_lock(m), 1); mutex_scope_once_;        \
-        mutex_scope_once_ = 0, mutex_unlock(m))                                \
-      for (int mutex_scope_body_ = 1; mutex_scope_body_; mutex_scope_body_ = 0)
+//   static once tables_once = ONCE_INIT;
+//   static void build_tables(void) { ... }
+//   ...
+//   once_call(&tables_once, build_tables);
+//
+// A once must be static-initialised with ONCE_INIT; there is no once_init.
+// ---------------------------------------------------------------------------
+
+typedef struct {
+#if defined(_WIN32)
+   void *h; // INIT_ONCE
+#else
+   pthread_once_t h;
+#endif
+} once;
+
+#if defined(_WIN32)
+#define ONCE_INIT {0} // INIT_ONCE_STATIC_INIT
+#else
+#define ONCE_INIT {PTHREAD_ONCE_INIT}
+#endif
+
+void once_call(once *o, void (*fn)(void));
 
 // ---------------------------------------------------------------------------
 // cond — condition variable. It has no state of its own: a signal with no
@@ -86,6 +222,9 @@ void mutex_unlock(mutex *m);
 //      cond_wait(&c, &m); // unlocks m while asleep, relocks before returning
 //   ...
 //   mutex_unlock(&m);
+//
+// No static initialiser: on Linux cond_init sets the cond to time its waits
+// on the monotonic clock, which PTHREAD_COND_INITIALIZER can't express.
 // ---------------------------------------------------------------------------
 
 typedef struct {
@@ -144,6 +283,38 @@ bool sema_wait_ms(sema *s, uint32_t ms);
 void sema_post(sema *s);               // increment, waking one waiter
 void sema_post_n(sema *s, uint32_t n); // add n, waking up to n waiters
 
+// ---------------------------------------------------------------------------
+// waitgroup — wait for a set of tasks to finish (Go's sync.WaitGroup).
+// add(n) before starting n tasks, each task calls done once, and wait
+// blocks until every one has.
+//
+//   waitgroup wg;
+//   waitgroup_init(&wg);
+//   for (int i = 0; i < n; i++) {
+//      waitgroup_add(&wg, 1); // here, not in the worker: see below
+//      thread_create(&t[i], work, &wg); // work ends with waitgroup_done
+//   }
+//   waitgroup_wait(&wg);
+//
+// Call add before starting the task, not inside it: otherwise wait can see
+// a count of 0 and return before the task has even begun. The group can be
+// reused once a wait has returned.
+// ---------------------------------------------------------------------------
+
+typedef struct {
+   mutex m;
+   cond c;
+   uint32_t pending;
+} waitgroup;
+
+void waitgroup_init(waitgroup *wg);
+void waitgroup_destroy(waitgroup *wg);
+void waitgroup_add(waitgroup *wg, uint32_t n);
+void waitgroup_done(waitgroup *wg); // asserts on more dones than adds
+void waitgroup_wait(waitgroup *wg); // until pending is 0
+// As waitgroup_wait, giving up after about ms milliseconds. False on timeout.
+bool waitgroup_wait_ms(waitgroup *wg, uint32_t ms);
+
 #endif // SYNC_H
 
 // -----------------------------------------------------------------------------
@@ -162,11 +333,15 @@ void sema_post_n(sema *s, uint32_t n); // add n, waking up to n waiters
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <limits.h>
+#include <process.h> // _beginthreadex
 #include <windows.h>
 #else
 #include <errno.h>
+#include <sched.h>  // sched_yield, sched_getaffinity
 #include <time.h>
+#include <unistd.h> // sysconf
 #endif
+#include <stdlib.h> // malloc, free
 #if defined(__APPLE__)
 #include <dispatch/dispatch.h>
 #endif
@@ -176,6 +351,7 @@ void sema_post_n(sema *s, uint32_t n); // add n, waking up to n waiters
 _Static_assert(sizeof(void *) == sizeof(SRWLOCK), "mutex.h vs SRWLOCK");
 _Static_assert(sizeof(void *) == sizeof(CONDITION_VARIABLE),
                "cond.h vs CONDITION_VARIABLE");
+_Static_assert(sizeof(void *) == sizeof(INIT_ONCE), "once.h vs INIT_ONCE");
 #endif
 
 // Check the return code of a call that only fails on misuse (a destroyed or
@@ -203,6 +379,116 @@ static struct timespec sync_deadline(clockid_t clk, uint32_t ms) {
    return ts;
 }
 #endif
+
+// -----------------------------------------------------------------------------
+// thread
+// -----------------------------------------------------------------------------
+
+// fn and arg, handed to the new thread on the heap: both OSes give a start
+// routine a single pointer, and its signature isn't thread_fn's.
+typedef struct {
+   thread_fn fn;
+   void *arg;
+} sync_thread_start;
+
+#if defined(_WIN32)
+static unsigned __stdcall sync_thread_main(void *p) {
+#else
+static void *sync_thread_main(void *p) {
+#endif
+   sync_thread_start st = *(sync_thread_start *)p;
+   free(p);
+   st.fn(st.arg);
+   return 0;
+}
+
+bool thread_create(thread *t, thread_fn fn, void *arg) {
+   sync_thread_start *st = malloc(sizeof *st);
+   if (!st)
+      return false;
+   st->fn = fn;
+   st->arg = arg;
+#if defined(_WIN32)
+   // _beginthreadex, not CreateThread, so the C runtime sets up its
+   // per-thread state.
+   uintptr_t h = _beginthreadex(NULL, 0, sync_thread_main, st, 0, NULL);
+   if (!h) {
+      free(st);
+      return false;
+   }
+   t->h = (void *)h;
+#else
+   if (pthread_create(&t->h, NULL, sync_thread_main, st) != 0) {
+      free(st);
+      return false;
+   }
+#endif
+   return true;
+}
+
+void thread_join(thread *t) {
+#if defined(_WIN32)
+   DWORD rc = WaitForSingleObject(t->h, INFINITE);
+   assert(rc == WAIT_OBJECT_0 && "WaitForSingleObject");
+   (void)rc;
+   CloseHandle(t->h);
+#else
+   SYNC_CHECK(pthread_join(t->h, NULL));
+#endif
+}
+
+void thread_detach(thread *t) {
+#if defined(_WIN32)
+   CloseHandle(t->h); // the thread keeps running; only our handle goes
+#else
+   SYNC_CHECK(pthread_detach(t->h));
+#endif
+}
+
+void thread_yield(void) {
+#if defined(_WIN32)
+   SwitchToThread();
+#else
+   sched_yield();
+#endif
+}
+
+void thread_sleep_ms(uint32_t ms) {
+#if defined(_WIN32)
+   Sleep(ms == INFINITE ? ms - 1 : ms);
+#else
+   struct timespec ts;
+   ts.tv_sec = (time_t)(ms / 1000u);
+   ts.tv_nsec = (long)(ms % 1000u) * 1000000L;
+   while (nanosleep(&ts, &ts) != 0 && errno == EINTR) // sleep the remainder
+      ;
+#endif
+}
+
+uint32_t cpu_count(void) {
+#if defined(_WIN32)
+   DWORD n = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+   return n ? (uint32_t)n : 1;
+#else
+#if defined(__linux__) && defined(CPU_COUNT)
+   cpu_set_t set;
+   if (sched_getaffinity(0, sizeof set, &set) == 0 && CPU_COUNT(&set) > 0)
+      return (uint32_t)CPU_COUNT(&set);
+#endif
+   long n = sysconf(_SC_NPROCESSORS_ONLN);
+   return n > 0 ? (uint32_t)n : 1;
+#endif
+}
+
+uint64_t now_ms(void) {
+#if defined(_WIN32)
+   return (uint64_t)GetTickCount64();
+#else
+   struct timespec ts;
+   SYNC_CHECK(clock_gettime(CLOCK_MONOTONIC, &ts));
+   return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+#endif
+}
 
 // -----------------------------------------------------------------------------
 // mutex
@@ -247,6 +533,112 @@ void mutex_unlock(mutex *m) {
    ReleaseSRWLockExclusive((PSRWLOCK)&m->h);
 #else
    SYNC_CHECK(pthread_mutex_unlock(&m->h));
+#endif
+}
+
+// -----------------------------------------------------------------------------
+// rwlock
+// -----------------------------------------------------------------------------
+
+void rwlock_init(rwlock *l) {
+#if defined(_WIN32)
+   InitializeSRWLock((PSRWLOCK)&l->h);
+#else
+   SYNC_CHECK(pthread_rwlock_init(&l->h, NULL));
+#endif
+}
+
+void rwlock_destroy(rwlock *l) {
+#if defined(_WIN32)
+   (void)l;
+#else
+   SYNC_CHECK(pthread_rwlock_destroy(&l->h));
+#endif
+}
+
+void rwlock_read_lock(rwlock *l) {
+#if defined(_WIN32)
+   AcquireSRWLockShared((PSRWLOCK)&l->h);
+#else
+   int rc;
+   // EAGAIN: the implementation's reader count is momentarily full
+   while ((rc = pthread_rwlock_rdlock(&l->h)) == EAGAIN)
+      sched_yield();
+   assert(rc == 0 && "pthread_rwlock_rdlock");
+#endif
+}
+
+bool rwlock_read_trylock(rwlock *l) {
+#if defined(_WIN32)
+   return TryAcquireSRWLockShared((PSRWLOCK)&l->h) != 0;
+#else
+   int rc = pthread_rwlock_tryrdlock(&l->h);
+   assert((rc == 0 || rc == EBUSY || rc == EAGAIN) && "pthread_rwlock_tryrdlock");
+   return rc == 0;
+#endif
+}
+
+void rwlock_read_unlock(rwlock *l) {
+#if defined(_WIN32)
+   ReleaseSRWLockShared((PSRWLOCK)&l->h);
+#else
+   SYNC_CHECK(pthread_rwlock_unlock(&l->h));
+#endif
+}
+
+void rwlock_write_lock(rwlock *l) {
+#if defined(_WIN32)
+   AcquireSRWLockExclusive((PSRWLOCK)&l->h);
+#else
+   SYNC_CHECK(pthread_rwlock_wrlock(&l->h));
+#endif
+}
+
+bool rwlock_write_trylock(rwlock *l) {
+#if defined(_WIN32)
+   return TryAcquireSRWLockExclusive((PSRWLOCK)&l->h) != 0;
+#else
+   int rc = pthread_rwlock_trywrlock(&l->h);
+   assert((rc == 0 || rc == EBUSY) && "pthread_rwlock_trywrlock");
+   return rc == 0;
+#endif
+}
+
+void rwlock_write_unlock(rwlock *l) {
+#if defined(_WIN32)
+   ReleaseSRWLockExclusive((PSRWLOCK)&l->h);
+#else
+   SYNC_CHECK(pthread_rwlock_unlock(&l->h));
+#endif
+}
+
+// -----------------------------------------------------------------------------
+// once
+// -----------------------------------------------------------------------------
+
+#if defined(_WIN32)
+// fn travels to the callback inside a struct: ISO C has no conversion
+// between function and object pointers.
+typedef struct {
+   void (*fn)(void);
+} sync_once_fn;
+
+static BOOL CALLBACK sync_once_main(PINIT_ONCE io, PVOID param, PVOID *ctx) {
+   (void)io;
+   (void)ctx;
+   ((sync_once_fn *)param)->fn();
+   return TRUE;
+}
+#endif
+
+void once_call(once *o, void (*fn)(void)) {
+#if defined(_WIN32)
+   sync_once_fn w = {fn};
+   BOOL ok = InitOnceExecuteOnce((PINIT_ONCE)&o->h, sync_once_main, &w, NULL);
+   assert(ok && "InitOnceExecuteOnce");
+   (void)ok;
+#else
+   SYNC_CHECK(pthread_once(&o->h, fn));
 #endif
 }
 
@@ -461,6 +853,61 @@ void sema_post_n(sema *s, uint32_t n) {
 #endif
 
 void sema_post(sema *s) { sema_post_n(s, 1); }
+
+// -----------------------------------------------------------------------------
+// waitgroup
+// -----------------------------------------------------------------------------
+
+void waitgroup_init(waitgroup *wg) {
+   mutex_init(&wg->m);
+   cond_init(&wg->c);
+   wg->pending = 0;
+}
+
+void waitgroup_destroy(waitgroup *wg) {
+   cond_destroy(&wg->c);
+   mutex_destroy(&wg->m);
+}
+
+void waitgroup_add(waitgroup *wg, uint32_t n) {
+   mutex_lock(&wg->m);
+   assert(wg->pending <= UINT32_MAX - n && "waitgroup count overflow");
+   wg->pending += n;
+   mutex_unlock(&wg->m);
+}
+
+void waitgroup_done(waitgroup *wg) {
+   mutex_lock(&wg->m);
+   assert(wg->pending > 0 && "waitgroup_done without a matching add");
+   if (--wg->pending == 0)
+      // Broadcast while still holding the mutex: a waiter may return and
+      // destroy the group as soon as it can see pending == 0, so the cond
+      // must not be touched after the unlock.
+      cond_broadcast(&wg->c);
+   mutex_unlock(&wg->m);
+}
+
+void waitgroup_wait(waitgroup *wg) {
+   mutex_lock(&wg->m);
+   while (wg->pending > 0)
+      cond_wait(&wg->c, &wg->m);
+   mutex_unlock(&wg->m);
+}
+
+bool waitgroup_wait_ms(waitgroup *wg, uint32_t ms) {
+   // One deadline for the whole call, so spurious wakeups don't restart it.
+   uint64_t deadline = now_ms() + ms;
+   mutex_lock(&wg->m);
+   while (wg->pending > 0) {
+      uint64_t now = now_ms();
+      if (now >= deadline)
+         break;
+      cond_wait_ms(&wg->c, &wg->m, (uint32_t)(deadline - now));
+   }
+   bool ok = wg->pending == 0;
+   mutex_unlock(&wg->m);
+   return ok;
+}
 
 #undef SYNC_CHECK
 
