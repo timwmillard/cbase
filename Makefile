@@ -12,6 +12,8 @@ all:
 	$(MAKE) -C base_sqlite
 	$(MAKE) -C base_raven
 	$(MAKE) -C base_raven_sqlite
+	$(MAKE) -C base_cui
+	$(MAKE) -C base_cui_sqlite
 
 # The libraries' tests: lib/, and webc (fails if webc.h is stale, then runs
 # its native, TLS and browser tests as available; see webc/README.md).
@@ -33,4 +35,6 @@ clean:
 	$(MAKE) -C base_sqlite clean
 	$(MAKE) -C base_raven clean
 	$(MAKE) -C base_raven_sqlite clean
+	$(MAKE) -C base_cui clean
+	$(MAKE) -C base_cui_sqlite clean
 

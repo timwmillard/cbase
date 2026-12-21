@@ -1,0 +1,16 @@
+
+.DS_Store
+
+/build
+*.o
+.idea
+/cmake-build-debug
+/.cache
+/.claude
+
+tmp/
+
+/build-release
+/build-windows
+
+*.db
