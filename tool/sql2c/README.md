@@ -117,8 +117,9 @@ parameters carry no name and default to `sql_text` with a warning.
 
 - **`queries.h`** (or whatever `output` is named) — the `sql_*` base types
   (`sql_text`, `sql_int64`, nullable variants, …), the allocator interface,
-  one struct per table, result-slice typedefs, parameter structs, and
-  function declarations.
+  one struct per table, row structs for queries whose result is not a
+  table's, result-slice typedefs, parameter structs, and function
+  declarations.
 - **`queries.c`** — the implementations.
 
 `mode = single` produces just `output`, stb-style: the same declarations
@@ -269,11 +270,34 @@ sql2c_generate(
 `sql2c_generate` wires up `OUTPUT`/`DEPENDS` so the generator re-runs only when
 the schema, queries, or tool change.
 
+### Result types
+
+A query whose result columns are all columns of one table (`select *`, or
+some of its columns) returns that table's struct. Any other result -- only
+expressions, an expression beside table columns, or a join -- gets a struct of
+its own named after the query, `<prefix><Query>Row`:
+
+```sql
+-- name: CountByBoat :many
+select boat_id, count(*) as competitors from competitor group by boat_id;
+```
+
+```c
+typedef struct {
+    sql_nullint64 boat_id;
+    sql_nulltext competitors;
+} CountByBoatRow;
+```
+
+Its fields are valid C names, and a name a join repeats gets a suffix
+(`id`, `id_2`).
+
 ## Limitations
 
 - Positional `?` parameters can't be typed from SQLite metadata; prefer named
   parameters. Positionals default to `sql_text`.
-- A multi-table join result is currently typed as the first column's table
-  struct rather than a synthesized row struct.
+- Expression columns (`count(*)`, `coalesce(...)`, JSON functions) have no
+  declared type, so they come out as `sql_nulltext`. Alias them (`as total`)
+  for a readable field name.
 
 See `PLAN.md` for design rationale and the implementation roadmap.

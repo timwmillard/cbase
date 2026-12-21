@@ -652,6 +652,7 @@ typedef struct {
    ResCol *results;
    int nresults;
    const char *result_type; // struct type name, NULL if no result columns
+   int row_struct;          // result_type is this query's own struct
 } Query;
 
 static Column *find_schema_col(Gen *g, const char *table, const char *col) {
@@ -700,6 +701,67 @@ static const char *param_sql_type(Gen *g, const char *name) {
    return "TEXT";
 }
 
+// Whether every result column has a field of the same name and C type in
+// the struct sql2c emits for table.
+static int result_fits_table(Gen *g, Query *q, const char *table) {
+   Table *tbl = NULL;
+   for (int t = 0; t < g->ntables; t++)
+      if (strcasecmp(g->tables[t].name, table) == 0) tbl = &g->tables[t];
+   if (!tbl) return 0;
+   for (int i = 0; i < q->nresults; i++) {
+      Column *rc = &q->results[i].col;
+      const char *rty = sqlite_type_to_sqltype(g->a, rc->decltype, col_nullable(rc));
+      int found = 0;
+      for (int c = 0; c < tbl->ncols && !found; c++) {
+         Column *tc = &tbl->cols[c];
+         const char *tf = apply_style(g->a, tc->name, g->field_style);
+         const char *tty = sqlite_type_to_sqltype(g->a, tc->decltype, col_nullable(tc));
+         found = strcmp(tf, q->results[i].field) == 0 && strcmp(tty, rty) == 0;
+      }
+      if (!found) return 0;
+   }
+   return 1;
+}
+
+// The struct of a query whose result is not a table's: <Query>Row.
+static char *row_type_name(Gen *g, Query *q) {
+   StrBuf sb = {0};
+   sb_printf(&sb, "%sRow", q->name);
+   char *concat = arena_strdup(g->a, sb.data);
+   sb_free(&sb);
+   return type_name(g, concat);
+}
+
+// A row struct's fields: valid C identifiers ("count(*)" becomes
+// "count___"), and unique ("id", "id_2") when a join repeats a name.
+static void fix_row_fields(Gen *g, Query *q) {
+   for (int i = 0; i < q->nresults; i++) {
+      StrBuf sb = {0};
+      const char *f = q->results[i].field;
+      if (!f[0] || (f[0] >= '0' && f[0] <= '9')) sb_puts(&sb, "col");
+      for (const char *p = f; *p; p++) {
+         char c = *p;
+         int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '_';
+         sb_printf(&sb, "%c", ok ? c : '_');
+      }
+      char *base = arena_strdup(g->a, sb.data);
+      sb_free(&sb);
+      char *name = base;
+      for (int n = 2;; n++) {
+         int dup = 0;
+         for (int j = 0; j < i && !dup; j++)
+            dup = strcmp(q->results[j].field, name) == 0;
+         if (!dup) break;
+         StrBuf nb = {0};
+         sb_printf(&nb, "%s_%d", base, n);
+         name = arena_strdup(g->a, nb.data);
+         sb_free(&nb);
+      }
+      q->results[i].field = name;
+   }
+}
+
 static void introspect_query(Gen *g, sqlite3 *db, Query *q) {
    sqlite3_stmt *st;
    if (sqlite3_prepare_v2(db, q->sql, -1, &st, NULL) != SQLITE_OK) {
@@ -727,6 +789,7 @@ static void introspect_query(Gen *g, sqlite3 *db, Query *q) {
    int nc = sqlite3_column_count(st);
    q->results = arena_alloc(g->a, (size_t)nc * sizeof(ResCol));
    q->nresults = nc;
+   const char *first_table = NULL; // table of the first result column, if any
    for (int i = 0; i < nc; i++) {
       const char *tbl = sqlite3_column_table_name(st, i);
       const char *org = sqlite3_column_origin_name(st, i);
@@ -735,7 +798,7 @@ static void introspect_query(Gen *g, sqlite3 *db, Query *q) {
       if (sc) {
          q->results[i].col = *sc;
          q->results[i].field = apply_style(g->a, sc->name, g->field_style);
-         if (!q->result_type) q->result_type = type_name(g, tbl);
+         if (!first_table) first_table = arena_strdup(g->a, tbl);
       } else {
          // Expression / computed column: synthesize a column from metadata.
          const char *decl = sqlite3_column_decltype(st, i);
@@ -747,6 +810,20 @@ static void introspect_query(Gen *g, sqlite3 *db, Query *q) {
       }
    }
    sqlite3_finalize(st);
+
+   // A result that is a table's columns (all, or some of them) reuses that
+   // table's struct. Anything else -- only expressions, an expression beside
+   // table columns, a join -- gets a struct of its own, so every result
+   // column has a field of the right type to land in.
+   if (nc > 0) {
+      if (first_table && result_fits_table(g, q, first_table)) {
+         q->result_type = type_name(g, first_table);
+      } else {
+         q->result_type = row_type_name(g, q);
+         q->row_struct = 1;
+         fix_row_fields(g, q);
+      }
+   }
 
    if (q->kind != Q_EXEC && q->nresults == 0) {
       fprintf(stderr,
@@ -1284,6 +1361,21 @@ static void emit_declarations(Gen *g, StrBuf *sb, Query *qs, int nq) {
          sb_printf(sb, "    %s %s;\n", ctype, fname);
       }
       sb_printf(sb, "} %s;\n\n", type_name(g, tbl->name));
+   }
+
+   // Row structs for queries whose result is not a table's.
+   int any_rows = 0;
+   for (int i = 0; i < nq; i++) {
+      if (!qs[i].row_struct) continue;
+      if (!any_rows) sb_puts(sb, "// ============ Query Row Structs ============\n\n");
+      any_rows = 1;
+      sb_puts(sb, "typedef struct {\n");
+      for (int c = 0; c < qs[i].nresults; c++) {
+         Column *col = &qs[i].results[c].col;
+         const char *ctype = sqlite_type_to_sqltype(g->a, col->decltype, col_nullable(col));
+         sb_printf(sb, "    %s %s;\n", ctype, qs[i].results[c].field);
+      }
+      sb_printf(sb, "} %s;\n\n", qs[i].result_type);
    }
 
    // Result slices for :many wrappers (deduped by result type).
