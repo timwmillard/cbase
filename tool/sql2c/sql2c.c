@@ -1113,7 +1113,10 @@ static void emit_deepcopy(Gen *g, StrBuf *sb, Query *q, const char *target, cons
 
 static const char *slice_type(Gen *g, const char *result_type) {
    StrBuf sb = {0};
-   sb_printf(&sb, "%sList", result_type);
+   // result_type is already styled and prefixed, so only the suffix follows
+   // struct-style.
+   sb_printf(&sb, "%s%s", result_type,
+             g->struct_style == STYLE_SNAKE ? "_list" : "List");
    char *r = arena_strdup(g->a, sb.data);
    sb_free(&sb);
    return r;
