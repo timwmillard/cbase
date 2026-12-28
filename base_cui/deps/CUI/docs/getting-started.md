@@ -42,7 +42,7 @@ Or fetch a release at configure time:
 
 ```cmake
 include(FetchContent)
-FetchContent_Declare(cui GIT_REPOSITORY https://github.com/yappologistic/CUI.git GIT_TAG v1.5.0)
+FetchContent_Declare(cui GIT_REPOSITORY https://github.com/yappologistic/CUI.git GIT_TAG v1.6.0)
 FetchContent_MakeAvailable(cui)
 target_link_libraries(my_app PRIVATE cui::cui)
 cui_app_target(my_app)
@@ -50,7 +50,7 @@ cui_app_target(my_app)
 
 `GIT_TAG` names a [release](https://github.com/yappologistic/CUI/releases), so your build does not change under you. `master` works too and is the newest code.
 
-`cui_app_target` sets up the executable the way a window app wants it. On Windows no console window opens and `int main(void)` stays the entry point. In release builds the linker keeps only the library code your app calls. That last part is what makes apps small: the first window below is about 250 KB with `-DCMAKE_BUILD_TYPE=MinSizeRel` and about 320 KB with `Release` (Linux, GCC, stripped), against about 470 KB without the call.
+`cui_app_target` sets up the executable the way a window app wants it. On Windows no console window opens and `int main(void)` stays the entry point. In release builds the linker keeps only the library code your app calls. That last part is what makes apps small: the first window below is about 265 KB with `-DCMAKE_BUILD_TYPE=MinSizeRel` and about 320 KB with `Release` (Linux, GCC, stripped), against about 470 KB without the call.
 
 An installed CUI (`cmake --install build`) works the same way through `find_package(cui REQUIRED)`.
 
@@ -60,7 +60,7 @@ Compile every `.c` file in `src/`, plus `src/render/*.c`, `src/platform/cui_app.
 
 | Platform | Backend file | Link with |
 |---|---|---|
-| Windows | `src/platform/cui_app_win32.c` | `user32 gdi32 opengl32 shell32 imm32 dwmapi comdlg32 ole32` |
+| Windows | `src/platform/cui_app_win32.c`, `src/platform/cui_win32_composition.c` | `user32 gdi32 opengl32 shell32 imm32 dwmapi comdlg32 ole32` |
 | macOS | `src/platform/cui_app_cocoa.m` (compile with `-fobjc-arc`) | `-framework Cocoa -framework QuartzCore -framework OpenGL` |
 | Linux | `src/platform/cui_app_x11.c` | `-lX11 -ldl -lm -lpthread` |
 
@@ -79,24 +79,24 @@ For a build system other than CMake, or to vendor CUI into a large codebase, use
 
 **The includes differ.** This guide writes `#include <cui/cui.h>` and `#include <cui/cui_app.h>`. With the single-file distribution both are one header beside your code, so write `#include "cui.h"` (or `"cui_single.h"`) in their place and leave the second line out.
 
-**What it leaves out.** The OpenGL and software renderers and the Win32, Cocoa, X11, SDL2 and GLFW window layers are in; the GPU renderers are built with CMake only ([Platforms](platform.md)).
+**What it leaves out.** The OpenGL and software renderers and the Win32, Cocoa, X11, SDL2, SDL3 and GLFW window layers are in; the GPU renderers and the Wayland window are built with CMake only ([Platforms](platform.md)).
 
-`cui.c` is the whole library, about 78,000 lines, and takes around half a minute to compile. Compile it once and link the object file; your own files then build in a moment:
+`cui.c` is the whole library, about 89,000 lines, and takes around half a minute to compile. Compile it once and link the object file; your own files then build in a moment:
 
 ```sh
 cc -std=c99 -Os -ffunction-sections -fdata-sections -c cui.c -o cui.o                 # once
 cc -std=c99 -Os main.c cui.o -Wl,--gc-sections -s -lX11 -ldl -lm -lpthread -o my_app   # Linux; other systems link as in the table above
 ```
 
-Those flags are what keep the app small. `-ffunction-sections -fdata-sections` with `-Wl,--gc-sections` lets the linker drop the components you do not use, and `-s` strips symbols: the first window below comes to about 265 KB. Compiling and linking everything in one plain `cc -O2 main.c cui.c` works too, and gives about 1.6 MB, because every component stays in. On macOS use `-Wl,-dead_strip` instead of `-Wl,--gc-sections`; with MSVC, `/Gy` and `/link /OPT:REF /OPT:ICF`.
+Those flags are what keep the app small. `-ffunction-sections -fdata-sections` with `-Wl,--gc-sections` lets the linker drop the components you do not use, and `-s` strips symbols: the first window below comes to about 290 KB. Compiling and linking everything in one plain `cc -O2 main.c cui.c` works too, and gives about 2 MB, because every component stays in. On macOS use `-Wl,-dead_strip` instead of `-Wl,--gc-sections`; with MSVC, `/Gy` and `/link /OPT:REF /OPT:ICF`.
 
-The window layer for your system is picked by the preprocessor. Before the implementation, `CUI_NO_APP` leaves the window layer out (bring your own window and renderer), `CUI_PLATFORM_SDL2` or `CUI_PLATFORM_GLFW` uses SDL2 or GLFW instead, `CUI_NO_DEFAULT_FONTS` and `CUI_NO_STB_IMAGE` leave out the fonts and image loading, and `CUI_TEXT_SHAPING` adds Arabic-script shaping. On macOS the window layer is Objective-C: compile `cui.c` with `-x objective-c -fobjc-arc`, or define `CUI_NO_APP`.
+The window layer for your system is picked by the preprocessor. Before the implementation, `CUI_NO_APP` leaves the window layer out (bring your own window and renderer), `CUI_PLATFORM_SDL2`, `CUI_PLATFORM_SDL3` or `CUI_PLATFORM_GLFW` uses SDL2, SDL3 or GLFW instead, `CUI_NO_DEFAULT_FONTS` and `CUI_NO_STB_IMAGE` leave out the fonts and image loading, and `CUI_TEXT_SHAPING` adds Arabic-script shaping. On macOS the window layer is Objective-C: compile `cui.c` with `-x objective-c -fobjc-arc`, or define `CUI_NO_APP`.
 
 ### Options
 
 | CMake option | Default | Meaning |
 |---|---|---|
-| `CUI_PLATFORM` | `auto` | `win32`, `cocoa`, `x11`, `wayland`, `sdl2` or `glfw`. One backend per build; `auto` is `x11` on Linux ([Platforms](platform.md)) |
+| `CUI_PLATFORM` | `auto` | `win32`, `cocoa`, `x11`, `wayland`, `sdl2`, `sdl3` or `glfw`. One backend per build; `auto` is `x11` on Linux ([Platforms](platform.md)) |
 | `CUI_D3D12`, `CUI_VULKAN`, `CUI_METAL` | `OFF` | The platform's GPU renderer (`cui_gpu_*`): Direct3D 12 on Windows, Vulkan on Linux, Metal on macOS. Each configures on its own platform only. OpenGL and the software renderer are always built |
 | `CUI_WITH_APP` | `ON` | Build the window layer. Turn off to use only the core in your engine |
 | `CUI_DEFAULT_FONTS` | `ON` | Embed Inter, Geist and Lucide (about 180 KB) |
@@ -276,7 +276,7 @@ Icon=org.example.Notes
 
 The icon goes in the icon theme under the same name, for example `~/.local/share/icons/hicolor/256x256/apps/org.example.Notes.png`. A Flatpak already names its desktop file and icon after its ID, so pass that ID.
 
-The ID becomes the window's `WM_CLASS` on X11, and its app ID on Wayland with the SDL2 backend or GLFW 3.4. Without an ID, the X11 backend sets `WM_CLASS` to the window title and `CUI`, so the desktop finds the right file only by chance.
+The ID becomes the window's `WM_CLASS` on X11, and its app ID on Wayland with the SDL2 or SDL3 backend or GLFW 3.4. Without an ID, the X11 backend sets `WM_CLASS` to the window title and `CUI`, so the desktop finds the right file only by chance.
 
 ## Run in the browser
 
@@ -297,9 +297,9 @@ Android and iOS are supported as experimental platform backends: `-DCUI_PLATFORM
 |---|---|
 | CMake says `Could NOT find X11` | Install the X11 headers: `libx11-dev` (Debian, Ubuntu), `libX11-devel` (Fedora), `libx11` (Arch) |
 | `undefined reference to XOpenDisplay` (building without CMake) | Put `-lX11 -ldl -lm -lpthread` after the source files on the command line |
-| No window on Wayland without XWayland | Configure with `-DCUI_PLATFORM=wayland` (SDL2 2.0.22+) or `-DCUI_PLATFORM=glfw` (install `libsdl2-dev` or `libglfw3-dev`) |
+| No window on Wayland without XWayland | Configure with `-DCUI_PLATFORM=wayland` for a native Wayland window ([what it needs](platform.md#wayland-windows)), or with `-DCUI_PLATFORM=sdl2`, `-DCUI_PLATFORM=sdl3` or `-DCUI_PLATFORM=glfw` (install `libsdl2-dev`, `libsdl3-dev` or `libglfw3-dev`) |
 | Black or empty window, OpenGL errors (virtual machines, remote desktop, old drivers) | CUI falls back to its software renderer when OpenGL 3.3 cannot start; to force it, run with `CUI_RENDERER=software` |
-| Everything looks too small or too large | Run with `CUI_SCALE=1.5` (or any scale) to override what the display reports |
+| Everything looks too small or too large | Run with `CUI_SCALE=1.5` (or any scale) to override what the display reports; a native Wayland window takes the compositor's display scale instead |
 | A console window opens next to the app (Windows) | Call `cui_app_target(my_app)` in your `CMakeLists.txt`. Without CMake: `-mwindows` (MinGW), or `/SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup` (MSVC) |
 | `cui/cui.h: No such file or directory` with the single-file distribution | Write `#include "cui.h"` in place of `<cui/cui.h>` and `<cui/cui_app.h>` (see [One file](#one-file)) |
 | The app is over 1 MB | The linker kept every component. Call `cui_app_target(my_app)` and build `Release` or `MinSizeRel`; without CMake see the flags under [One file](#one-file) |

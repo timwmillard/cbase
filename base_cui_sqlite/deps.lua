@@ -10,7 +10,7 @@ return {
     },
     {
         'yappologistic/CUI',
-        tag = 'v1.5.0',
+        tag = 'v1.6.0',
         files = {
             'CMakeLists.txt',
             'LICENSE',

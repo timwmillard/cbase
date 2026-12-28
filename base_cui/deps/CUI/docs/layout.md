@@ -82,11 +82,13 @@ Component coverage:
   Arabic text correctly; give it an explicit direction to change it.
 - Sliders and range sliders fill from the right, follow the pointer from the right
   and swap the arrow keys; radio cards swap the arrow keys too.
-- Does not mirror yet: filled text fields (typed text and the caret stay left to
-  right), and other custom-drawn components such as charts, gauges, the mixer
+- Does not mirror yet: text areas and Latin-only text in text fields (they stay left
+  to right), and other custom-drawn components such as charts, gauges, the mixer
   controls and the node editor. They draw the same in both directions.
 
-Editing, cursor navigation and IME are unchanged.
+Editing, cursor navigation and IME are unchanged, except that with
+`CUI_TEXT_SHAPING=ON` a single-line text field edits right-to-left and mixed text by
+reading order (see [integration](integration.md#optional-arabic-script-text-shaping)).
 
 With `CUI_TEXT_SHAPING=ON`, the resolved container direction sets the paragraph
 base, including English-first mixed text in a forced RTL container. Direct drawing
@@ -224,7 +226,7 @@ cui_row(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_STRETCH) {
 cui_sheet(ui, "Menu", &s->drawer, .side = CUI_SIDE_LEFT, .size = 280) { nav(ui, s); }
 ```
 
-Components already adapt to the space they get: tabs scroll sideways rather than truncate, tables and the week calendar scroll sideways once their columns would get too narrow, chart legends wrap and a donut's legend moves below it, the calendar heatmap shows the most recent weeks that fit, radio cards drop columns, the date range picker puts its presets above a single month on a phone, and every popover, menu, dialog and sheet stays inside the window. The mouse wheel goes to the innermost scroll area that can move that way, so a sideways strip inside a page does not stop the page from scrolling.
+Components already adapt to the space they get: tabs scroll sideways rather than truncate, tables and the week calendar scroll sideways once their columns would get too narrow, chart legends wrap and a donut's legend moves below it, the calendar heatmap shows the most recent weeks that fit, radio cards drop columns, the date range picker puts its presets above a single month on a phone, and every popover, menu, dialog and sheet stays inside the window. The mouse wheel goes to the innermost scroll area that can move that way, so a sideways strip inside a page does not stop the page from scrolling. A trackpad swipe goes by its larger axis, so a little sideways drift in a vertical swipe over a code block still scrolls the page.
 
 ## Stacks
 
@@ -258,6 +260,8 @@ cui_scroll(ui, .id = "messages", .gap = 8) {
     }
 }
 ```
+
+A table's rows have no id of yours: there `cui_table_reveal_row(ui, sel)` does the same between the table's begin and end (see [Table](components.md#table)).
 
 Over a wheel picker or ruler, vertical wheel input changes its value while it has room to move in that direction. At its limit the surrounding scroll area can receive the wheel.
 
