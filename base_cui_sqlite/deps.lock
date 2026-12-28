@@ -1930,7 +1930,7 @@ return {
   },
   cbase = {
     branch = "master",
-    commit = "2b961db9b097c01595a82c7b1f3adbdeaef7aa4b",
+    commit = "324814e21c6c549184e4e675491825e638eb5049",
     dest = "deps",
     files = {
       {
@@ -1945,7 +1945,7 @@ return {
   },
   ["cbase-tool"] = {
     branch = "master",
-    commit = "2b961db9b097c01595a82c7b1f3adbdeaef7aa4b",
+    commit = "324814e21c6c549184e4e675491825e638eb5049",
     dest = ".",
     files = {
       {
@@ -1962,7 +1962,7 @@ return {
       },
       {
         path = "tool/sql2c/sql2c.c",
-        sha256 = "c4cd98c6ab335b2997d871e7d6aebe718396d98663779e0c088824095b8f918e",
+        sha256 = "e5fff5bffea1588309cbe190aee3dbcf03eaad432c950f6f1fbc09ce02e87331",
       },
     },
     spec_files = {

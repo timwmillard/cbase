@@ -2,20 +2,21 @@
 return {
   lockfile_version = 1,
   sokol = {
-    commit = "28f9d8d44d92dab8536791a9f7d13d7e911a2b39",
+    branch = "master",
+    commit = "d29ee51555b373484b44c16c016dc177bfbc312d",
     dest = "deps",
     files = {
       {
         path = "deps/sokol_app.h",
-        sha256 = "ea8c1ed8befbea9c2aced9d2517b2f9d93bfdac712ca4f3e0ab2613890477126",
+        sha256 = "8f51f1d41ed152fe94b5e9766c56ec1ac951145aad50086d39ccaf45d69cbce9",
       },
       {
         path = "deps/sokol_gfx.h",
-        sha256 = "63d9b88aeddd78beaaad65f16e9cdf08a24745a0a60a924b502aece7b4ebfec3",
+        sha256 = "0425fbd4b1bebfbd99d1d35b9fa2ace51dcfde47c68a512bbb0bceb7d3574329",
       },
       {
         path = "deps/sokol_glue.h",
-        sha256 = "6ecc6b6f5def33c30aac09bc266633b73979d767eefa8e0c379f2eeacc7ae067",
+        sha256 = "6207d08f7ea5da43154f980c7fe314429eafb75922c6b41108ce2936f8240753",
       },
     },
     spec_files = {
