@@ -13,7 +13,7 @@ returned. Nothing is simulated.
 ```sh
 make arenavis     # build and open one app (make run APP=... also works)
 make stringvis
-make test         # tracker_test and ops_test, against the real base.h
+make test         # tracker_test, ops_test and a headless stringvis_shot
 ```
 
 ## arenavis
@@ -123,6 +123,20 @@ check what the app claims.
 ```sh
 CUI_SCREENSHOT=out.png STRINGVIS_STEPS=3,20,0 ./build/stringvis.app/Contents/MacOS/stringvis
 ```
+
+That opens a real window for a moment. `stringvis_shot` needs no window
+and no GPU: it runs the app's own frame function and draws it with CUI's
+software rasterizer, so it also works on a machine with no display. The
+variables above still apply, and options win over them:
+
+```sh
+./build/stringvis_shot out.png --steps 3,20,0 --home 2 --light
+./build/stringvis_shot out.png --example 5 --home 1 --n 60 --size 1600x1000
+./build/stringvis_shot --help
+```
+
+ctest runs it once (`stringvis_shot`), so a crash while drawing fails the
+tests. It writes `build/stringvis_shot_test.png`.
 
 ## Releases
 

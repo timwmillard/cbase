@@ -9,14 +9,15 @@ immediate-mode C UI library, together with `base.h` from cbase.
 - Targets, each declared with `basevis_app()` in `CMakeLists.txt`:
   - `arenavis` (`src/arenavis/`): the arena allocator
   - `stringvis` (`src/stringvis/`): `string` slices, copies, UTF-8, builder
-- Tests: `tracker_test` and `ops_test`, run with `make test`
+- Tests: `tracker_test`, `ops_test` and `stringvis_shot` (renders a PNG
+  headlessly), run with `make test`
 - Platforms: macOS (Metal renderer via `CUI_METAL`), Linux, Windows
 
 ```sh
 make             # cmake -B build && cmake --build build
 make arenavis    # build and run one app (or make run APP=stringvis)
 make stringvis
-make test        # ctest: tracker_test and ops_test against base.h
+make test        # ctest: tracker_test, ops_test, stringvis_shot
 make macos | windows | linux   # packaged releases (see README.md)
 ```
 
@@ -161,6 +162,7 @@ src/arenavis/tracker_test.c  checks the tracker (and its arena_region layout)
 src/stringvis/main.c      string UI: op list, memory map (struct cards, lanes, arrows)
 src/stringvis/ops.c       runs one string function, describes slices and copies (no UI)
 src/stringvis/ops_test.c  checks ops against base.h
+src/stringvis/shot.c      stringvis_shot: main.c drawn to a PNG, no window or GPU
 src/deps.c       implementations of single-header deps
 release/         macOS Info.plist and Linux .desktop templates for packaged builds
 .github/workflows/release.yml   builds all three platforms on a v* tag

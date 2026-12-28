@@ -89,6 +89,16 @@ target_compile_options(ops_test PRIVATE ${BASEVIS_WARNINGS})
 target_link_libraries(ops_test PRIVATE basevis_common)
 add_test(NAME ops_test COMMAND ops_test)
 
+# stringvis drawn to a PNG by the software renderer: no window, no GPU.
+# A developer tool, so it is not installed or packaged.
+add_executable(stringvis_shot src/stringvis/shot.c src/stringvis/ops.c)
+target_include_directories(stringvis_shot PRIVATE src/stringvis)
+target_compile_options(stringvis_shot PRIVATE ${BASEVIS_WARNINGS})
+target_link_libraries(stringvis_shot PRIVATE basevis_common)
+add_test(NAME stringvis_shot
+         COMMAND stringvis_shot ${CMAKE_BINARY_DIR}/stringvis_shot_test.png
+                 --steps 3,20,0 --home 2)
+
 set(CPACK_INSTALL_CMAKE_PROJECTS "${CMAKE_BINARY_DIR};${PROJECT_NAME};app;/")
 set(CPACK_PACKAGE_NAME "${APP_DISPLAY_NAME}")
 set(CPACK_PACKAGE_VENDOR "${APP_DISPLAY_NAME}")
