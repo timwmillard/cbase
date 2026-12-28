@@ -1398,8 +1398,9 @@ static void frame(cui_ctx *ui, void *user) {
 
 // STRINGVIS_STEPS=3,20 starts with string_trim then string_upper (op
 // numbers, counted from 0 down the list), for screenshots.
-static void preload_steps(app_state *s) {
-   const char *v = getenv("STRINGVIS_STEPS");
+// Adds the steps in a comma-separated list of function numbers, "3,20,0".
+static void preload_steps(app_state *s, const char *list) {
+   const char *v = list;
    while (v && *v) {
       char *end;
       long op = strtol(v, &end, 10);
@@ -1411,20 +1412,34 @@ static void preload_steps(app_state *s) {
    }
 }
 
-int main(void) {
-   app.pending_remove = -1;
-   memcpy(app.input, LEFTOVER, sizeof LEFTOVER);
-   app.split = 0.5f;
-   load_example(&app,
+// Starting state, shared with stringvis_shot. The STRINGVIS_* variables open
+// the app in a given state, for screenshots.
+static void app_init(app_state *s) {
+   s->pending_remove = -1;
+   memcpy(s->input, LEFTOVER, sizeof LEFTOVER);
+   s->split = 0.5f;
+   s->home = vis_env_int("STRINGVIS_HOME") % HOME_COUNT;
+   load_example(s,
                 vis_env_int("STRINGVIS_EXAMPLE") % (int)ARRAY_SIZE(EXAMPLES));
-   app.home = vis_env_int("STRINGVIS_HOME") % HOME_COUNT;
-   app.after_reset = vis_env_int("STRINGVIS_RESET") != 0;
-   app.start_scroll = vis_env_int("STRINGVIS_SCROLL");
+   s->after_reset = vis_env_int("STRINGVIS_RESET") != 0;
+   s->start_scroll = vis_env_int("STRINGVIS_SCROLL");
    if (vis_env_int("STRINGVIS_N"))
-      app.view_n = (float)vis_env_int("STRINGVIS_N");
-   preload_steps(&app);
+      s->view_n = (float)vis_env_int("STRINGVIS_N");
+   preload_steps(s, getenv("STRINGVIS_STEPS"));
+}
+
+static void app_release(app_state *s) {
+   arena_release(&s->data);
+   arena_release(&s->scratch);
+}
+
+// stringvis_shot includes this file for its state and frame, with its own
+// main.
+#ifndef STRINGVIS_NO_MAIN
+int main(void) {
+   app_init(&app);
    int rc = vis_run("Stringvis", frame, &app);
-   arena_release(&app.data);
-   arena_release(&app.scratch);
+   app_release(&app);
    return rc;
 }
+#endif
