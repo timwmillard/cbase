@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=@APP_TITLE@
+Exec=@APP_NAME@
+Terminal=false
+Categories=Utility;
