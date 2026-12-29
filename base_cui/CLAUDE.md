@@ -71,6 +71,110 @@ Key things to get right (details in the docs above):
   object button labels, specific plausible example content, keyboard
   support for every action, tooltips on icon-only buttons.
 
+## Testing UI headlessly
+
+CUI runs without a window. A test creates its own context, feeds it input,
+and calls the same frame function the app uses. It then checks the app's
+state, or renders the frame to a PNG with CUI's software rasterizer
+(`cui_sw_*` and `cui_write_png` in `cui_render.h`). That needs no GPU and
+no display, so it works in ctest and on CI.
+
+**Make the app reachable.** Put the UI in `static void frame(cui_ctx *ui,
+void *user)` with its state in a struct, and have `main` call
+`cui_app_run(&desc, frame, &state)`. `src/main.c` starts as a
+`while (cui_app_frame(app))` loop: move its body into `frame` before the
+first test. Guard `main` with `#ifndef APP_NO_MAIN`, and have the test
+`#define APP_NO_MAIN` and then `#include "main.c"`, so it sees the `static`
+frame and state without exporting them.
+
+```c
+#define APP_NO_MAIN
+#include "main.c"
+#include <cui/cui_render.h>
+#include <stdlib.h>
+
+static void run(cui_ctx *ui, app_state *s, int frames) {
+   for (int i = 0; i < frames; i++) {
+      cui_begin_frame(ui, 1.0f / 60);
+      frame(ui, s);
+      cui_end_frame(ui);
+   }
+}
+
+// A click takes three frames: move, press, release.
+static void click(cui_ctx *ui, app_state *s, cui_rect r) {
+   cui_input_mouse_move(ui, r.x + r.w / 2, r.y + r.h / 2);
+   run(ui, s, 1);
+   cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+   run(ui, s, 1);
+   cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+   run(ui, s, 1);
+}
+
+int main(void) {
+   app_state s = {0}; // or however main sets it up
+   cui_sw_renderer *sw = cui_sw_create();
+   cui_ctx *ui = cui_create(&(cui_ctx_desc){.renderer = cui_sw_iface(sw),
+                                            .theme = CUI_THEME_DARK});
+   cui_set_viewport(ui, 420, 300, 2); // points, and pixels per point
+   run(ui, &s, 2);                    // positions come from the last layout
+
+   click(ui, &s, cui_get_rect(ui, cui_make_id(ui, "Click me")));
+   bool ok = /* check s */ true;
+
+   run(ui, &s, 60); // let animations finish before taking a picture
+   int w = 420 * 2, h = 300 * 2;
+   unsigned char *px = malloc((size_t)w * h * 4);
+   cui_sw_render(sw, cui_get_draw_data(ui), px, w, h, w * 4, CUI_SW_RGBA);
+   cui_write_png("build/test.png", px, w, h, w * 4);
+   free(px);
+   cui_destroy(ui);
+   cui_sw_destroy(sw);
+   return ok ? 0 : 1;
+}
+```
+
+Things that catch tests out:
+
+- **Finding a component.** `cui_get_rect(ui, cui_make_id(ui, "Label"))`
+  finds a button, but not every component's id is its label (a switch's
+  isn't). The reliable way: record `cui_last_rect(ui)` right after the
+  component in `frame`, into a field of the state that only tests read.
+  Rects come from the previous frame, so run a frame or two first.
+- **Off-screen components.** A component scrolled out of view, or outside
+  the viewport, can't be clicked. Scroll with `cui_input_scroll`, or use a
+  taller viewport.
+- **Typing.** Click the field, then call `cui_input_text(ui, "Ines")`. Send
+  Enter, Backspace, Escape and shortcuts with
+  `cui_input_key(ui, key, down, mods)`, as a down frame and then an up
+  frame. `CUI_MOD_PRIMARY` is Cmd on macOS and Ctrl elsewhere.
+- **Focus and frame state.** Calls such as `cui_wants_keyboard` describe
+  the frame being built, so call them inside `frame` (between
+  `cui_begin_frame` and `cui_end_frame`), not after it.
+- **Shared ids.** If a click does nothing, or acts on the wrong component,
+  check for two components with the same label in one scope (a scroll
+  area and a list, a canvas and an input). They share one state slot.
+- **Fixed results.** Set the theme in `cui_ctx_desc`: a test context does
+  not follow the system theme. Always pass `dt = 1.0f / 60`, so animations
+  advance the same way on every run.
+
+Build each test as a plain console executable (no `cui_app_target`) and
+register it with ctest:
+
+```cmake
+enable_testing()
+add_executable(app_test src/app_test.c src/deps.c)
+target_include_directories(app_test PRIVATE src deps)
+target_link_libraries(app_test PRIVATE cui::cui)
+add_test(NAME app_test COMMAND app_test)
+```
+
+Run them with `ctest --test-dir build --output-on-failure`.
+
+For a quick look at the real window instead, `CUI_SCREENSHOT=out.png
+CUI_SCREENSHOT_FRAMES=60 ./build/app` saves a frame and quits. It opens a
+window, so it is not for CI.
+
 ## Core rule: a C compiler and CMake are the only build requirements
 
 A fresh clone must build with nothing installed except a C11 compiler and
@@ -192,6 +296,7 @@ release/         macOS Info.plist and Linux .desktop templates for packaged buil
 1. `cmake -B build && cmake --build build` succeeds from a clean `build/`
    with no new warnings.
 2. The app runs (`make run`) and the changed screen behaves as intended.
+   If there are headless tests, `ctest --test-dir build` passes.
 3. If deps changed: `cdeps verify` passes and `deps.lua`, `deps.lock`, and
    `deps/` are committed together.
 4. No new system, network, or scripting-language requirement was introduced.
