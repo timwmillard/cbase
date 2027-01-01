@@ -13,3 +13,5 @@
 
 tmp/
 /sync_test
+/datetime_test
+/humanize_test
