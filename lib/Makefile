@@ -1,7 +1,7 @@
 CC = cc
 CFLAGS = -std=c11 -Wall -Wextra -Werror -Wpedantic
 
-all: base_test map_test utf8_test linalg_test json_test phx_json_test sync_test
+all: base_test map_test utf8_test linalg_test json_test phx_json_test sync_test datetime_test humanize_test
 
 # base.h
 base_test: base_test.c base.h
@@ -87,9 +87,16 @@ phx_json_test: phx_json_test.c phx_json.h json.h base.h
 sync_test: sync_test.c sync.h
 	$(CC) $(CFLAGS) -o sync_test sync_test.c -pthread
 
+# datetime.h, humanize.h
+datetime_test: datetime_test.c datetime.h base.h
+	$(CC) $(CFLAGS) -o datetime_test datetime_test.c
+
+humanize_test: humanize_test.c humanize.h datetime.h base.h
+	$(CC) $(CFLAGS) -o humanize_test humanize_test.c -lm
+
 # Run tests
 
-test: base_test map_test utf8_test linalg_test json_test phx_json_test sync_test
+test: base_test map_test utf8_test linalg_test json_test phx_json_test sync_test datetime_test humanize_test
 	./base_test
 	./map_test
 	./utf8_test
@@ -97,10 +104,12 @@ test: base_test map_test utf8_test linalg_test json_test phx_json_test sync_test
 	./json_test
 	./phx_json_test
 	./sync_test
+	./datetime_test
+	./humanize_test
 
 # Clean
 
 clean:
-	rm -f base_test map_test utf8_test utf8_gen linalg_gen linalg_test linalg.h linalg_test.c json_test phx_json_test sync_test
+	rm -f base_test map_test utf8_test utf8_gen linalg_gen linalg_test linalg.h linalg_test.c json_test phx_json_test sync_test datetime_test humanize_test
 
 
